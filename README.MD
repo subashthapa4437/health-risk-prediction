@@ -92,5 +92,3 @@ MySQL Database Storage
 Machine Learning & Analytics
         ↓
 Power BI Dashboard Visualization
-
----
