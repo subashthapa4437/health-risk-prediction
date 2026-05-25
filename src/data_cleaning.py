@@ -14,7 +14,7 @@ import zipfile
 import numpy as np
 import pandas as pd
 
-
+# check required columns
 def require_columns(
     df: pd.DataFrame,
     required_columns: Iterable[str],
@@ -34,7 +34,7 @@ def require_columns(
             f"{table_name} is missing required columns: {missing_columns}"
         )
 
-
+#loading zip file
 def load_csv_from_zip(zip_path: Path, target_filename: str) -> pd.DataFrame:
     """
     Load one CSV file from inside the Fitbit ZIP dataset.
@@ -392,3 +392,141 @@ def add_rolling_hourly_features(df: pd.DataFrame) -> pd.DataFrame:
     )
 
     return feature_df
+
+# =========================================================
+# OUTPUTS AND INSIGHTS
+# =========================================================
+
+if __name__ == "__main__":
+
+    # -----------------------------------------------------
+    # LOAD DATA
+    # -----------------------------------------------------
+
+    zip_path = Path("dataset.zip")
+
+    hourly_steps = clean_hourly_table(
+        load_csv_from_zip(zip_path, "hourlySteps_merged.csv"),
+        ["StepTotal"],
+        "hourlySteps_merged.csv"
+    )
+
+    hourly_calories = clean_hourly_table(
+        load_csv_from_zip(zip_path, "hourlyCalories_merged.csv"),
+        ["Calories"],
+        "hourlyCalories_merged.csv"
+    )
+
+    hourly_intensity = clean_hourly_table(
+        load_csv_from_zip(zip_path, "hourlyIntensities_merged.csv"),
+        ["TotalIntensity", "AverageIntensity"],
+        "hourlyIntensities_merged.csv"
+    )
+
+    daily_activity = clean_daily_activity(
+        load_csv_from_zip(zip_path, "dailyActivity_merged.csv")
+    )
+
+    sleep_daily = clean_minute_sleep_to_daily(
+        load_csv_from_zip(zip_path, "minuteSleep_merged.csv")
+    )
+
+    # -----------------------------------------------------
+    # MERGE + FEATURE ENGINEERING
+    # -----------------------------------------------------
+
+    hourly_data = merge_hourly_sources(
+        hourly_steps,
+        hourly_calories,
+        hourly_intensity
+    )
+
+    hourly_data = add_hourly_time_features(hourly_data)
+
+    hourly_data = add_hourly_behavior_features(hourly_data)
+
+    hourly_data = add_rolling_hourly_features(hourly_data)
+
+    # -----------------------------------------------------
+    # BASIC OUTPUTS
+    # -----------------------------------------------------
+
+    print("\n================ SAMPLE DATA ================\n")
+    print(hourly_data.head())
+
+    print("\n================ DATASET INFO ================\n")
+    print(hourly_data.info())
+
+    print("\n================ MISSING VALUES ================\n")
+    print(hourly_data.isnull().sum())
+
+    print("\n================ SUMMARY STATISTICS ================\n")
+    print(hourly_data.describe())
+
+    # -----------------------------------------------------
+    # INSIGHTS
+    # -----------------------------------------------------
+
+    print("\n================ KEY INSIGHTS ================\n")
+
+    # Average daily steps
+    avg_steps = daily_activity["DailyTotalSteps"].mean()
+    print(f"Average Daily Steps: {avg_steps:.2f}")
+
+    # Average calories burned
+    avg_calories = daily_activity["DailyCalories"].mean()
+    print(f"Average Daily Calories Burned: {avg_calories:.2f}")
+
+    # Average sleep efficiency
+    avg_sleep_efficiency = sleep_daily["SleepEfficiency"].mean()
+    print(f"Average Sleep Efficiency: {avg_sleep_efficiency:.2%}")
+
+    # Most active time period
+    active_period = (
+        hourly_data.groupby("time_period")["StepTotal"]
+        .mean()
+        .sort_values(ascending=False)
+    )
+
+    print("\nAverage Steps by Time Period:")
+    print(active_period)
+
+    # Sedentary hour percentage
+    sedentary_percent = (
+        hourly_data["is_sedentary_hour"].mean() * 100
+    )
+
+    print(f"\nSedentary Hours Percentage: {sedentary_percent:.2f}%")
+
+    # High intensity hour percentage
+    high_intensity_percent = (
+        hourly_data["is_high_intensity_hour"].mean() * 100
+    )
+
+    print(
+        f"High Intensity Hours Percentage: "
+        f"{high_intensity_percent:.2f}%"
+    )
+
+    # Most active weekday
+    active_day = (
+        hourly_data.groupby("day_of_week")["StepTotal"]
+        .mean()
+        .sort_values(ascending=False)
+    )
+
+    print("\nAverage Steps by Day:")
+    print(active_day)
+
+    # Top 5 most active users
+    top_users = (
+        daily_activity.groupby("Id")["DailyTotalSteps"]
+        .mean()
+        .sort_values(ascending=False)
+        .head(5)
+    )
+
+    print("\nTop 5 Most Active Users:")
+    print(top_users)
+
+    print("\n================ PROCESS COMPLETED ================\n")
