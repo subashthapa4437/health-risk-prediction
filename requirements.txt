@@ -1,0 +1,8 @@
+pandas
+numpy
+scikit-learn
+pytest
+mysql-connector-python
+requests
+
+# run command pip install -r requirements.txt
