@@ -736,6 +736,5 @@ def main() -> None:
 
     run_initial_eda(show_plots=True)
 
-
 if __name__ == "__main__":
     main()
