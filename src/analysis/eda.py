@@ -1,15 +1,12 @@
 """
-Initial Exploratory Data Analysis Module
-
-Story 6: Create Initial EDA
+Story 6: Initial Exploratory Data Analysis
 
 Project:
 Predicting Health Risk from Digital Lifestyle Behavior using Machine Learning
 and Behavioral Analytics
 
 Purpose:
-This script performs initial exploratory data analysis on the final processed
-hourly dataset.
+This script performs initial EDA on the final processed hourly dataset.
 
 Input:
     data/processed/health_risk_hourly_dataset.csv
@@ -19,7 +16,7 @@ Outputs:
         CSV summary files
 
     reports/figures/eda/
-        EDA chart images
+        PNG chart files
 
 Run:
     python -m src.analysis.eda
@@ -37,7 +34,7 @@ from src.config import HOURLY_DATASET_PATH, ROOT_DIR
 
 
 # ============================================================
-# OUTPUT FOLDERS
+# OUTPUT PATHS
 # ============================================================
 
 EDA_REPORT_DIR = ROOT_DIR / "reports" / "eda"
@@ -48,38 +45,93 @@ EDA_FIGURE_DIR.mkdir(parents=True, exist_ok=True)
 
 
 # ============================================================
-# DATA LOADING
+# TERMINAL PRINT HELPERS
 # ============================================================
 
-def load_hourly_dataset(dataset_path: Path = HOURLY_DATASET_PATH) -> pd.DataFrame:
+def print_section(title: str) -> None:
     """
-    Load the final processed hourly dataset.
+    Print a formatted section title in the terminal.
+    """
+
+    print("\n" + "=" * 80)
+    print(title)
+    print("=" * 80)
+
+
+def print_table(title: str, table: pd.DataFrame, max_rows: int = 10) -> None:
+    """
+    Print a DataFrame neatly in the terminal.
 
     Parameters
     ----------
-    dataset_path : Path
-        Path to the processed hourly dataset.
+    title : str
+        Section title.
+
+    table : pd.DataFrame
+        Table to print.
+
+    max_rows : int
+        Maximum number of rows to display.
+    """
+
+    print_section(title)
+
+    if table.empty:
+        print("No data available.")
+        return
+
+    print(table.head(max_rows).to_string(index=False))
+
+
+def save_plot(file_name: str, show_plot: bool = True) -> None:
+    """
+    Save the active matplotlib plot and optionally display it.
+
+    Parameters
+    ----------
+    file_name : str
+        Output PNG file name.
+
+    show_plot : bool
+        If True, display chart after saving.
+    """
+
+    output_path = EDA_FIGURE_DIR / file_name
+
+    plt.tight_layout()
+    plt.savefig(output_path, dpi=300)
+
+    if show_plot:
+        plt.show()
+
+    plt.close()
+
+
+# ============================================================
+# DATA LOADING
+# ============================================================
+
+def load_dataset() -> pd.DataFrame:
+    """
+    Load the final processed hourly dataset.
 
     Returns
     -------
     pd.DataFrame
-        Loaded and formatted dataset.
+        Processed hourly health risk dataset.
     """
 
-    if not dataset_path.exists():
+    if not HOURLY_DATASET_PATH.exists():
         raise FileNotFoundError(
-            f"Dataset not found: {dataset_path}. "
-            "Run `python -m src.main` first to generate the processed dataset."
+            f"Dataset not found: {HOURLY_DATASET_PATH}. "
+            "Run `python -m src.main --step data` or `python -m src.main` first."
         )
 
-    df = pd.read_csv(dataset_path)
+    df = pd.read_csv(HOURLY_DATASET_PATH)
 
-    # Convert date columns into datetime format for trend analysis.
-    if "ActivityHour" in df.columns:
-        df["ActivityHour"] = pd.to_datetime(df["ActivityHour"], errors="coerce")
-
-    if "ActivityDate" in df.columns:
-        df["ActivityDate"] = pd.to_datetime(df["ActivityDate"], errors="coerce")
+    # Convert date columns for time-based analysis.
+    df["ActivityHour"] = pd.to_datetime(df["ActivityHour"], errors="coerce")
+    df["ActivityDate"] = pd.to_datetime(df["ActivityDate"], errors="coerce")
 
     return df
 
@@ -88,16 +140,25 @@ def load_hourly_dataset(dataset_path: Path = HOURLY_DATASET_PATH) -> pd.DataFram
 # DATA QUALITY ANALYSIS
 # ============================================================
 
-def create_dataset_overview(df: pd.DataFrame) -> pd.DataFrame:
+def run_data_quality_analysis(df: pd.DataFrame) -> None:
     """
-    Create a column-level overview of the dataset.
+    Perform basic data quality checks and save outputs.
 
-    This helps identify:
-    - column names
+    Checks:
+    - dataset shape
     - data types
     - missing values
+    - duplicate rows
     - unique values
     """
+
+    print_section("1. Dataset Overview")
+
+    print(f"Dataset path: {HOURLY_DATASET_PATH}")
+    print(f"Rows: {df.shape[0]}")
+    print(f"Columns: {df.shape[1]}")
+    print(f"Duplicate rows: {df.duplicated().sum()}")
+    print(f"Total missing values: {df.isnull().sum().sum()}")
 
     overview = pd.DataFrame({
         "column_name": df.columns,
@@ -108,63 +169,70 @@ def create_dataset_overview(df: pd.DataFrame) -> pd.DataFrame:
         "unique_values": df.nunique().values,
     })
 
-    overview.to_csv(
-        EDA_REPORT_DIR / "dataset_overview.csv",
+    overview.to_csv(EDA_REPORT_DIR / "dataset_overview.csv", index=False)
+
+    print_table(
+        "Dataset Column Overview",
+        overview,
+        max_rows=15
+    )
+
+    missing_summary = (
+        overview[["column_name", "missing_count", "missing_percent"]]
+        .sort_values("missing_count", ascending=False)
+    )
+
+    missing_summary.to_csv(
+        EDA_REPORT_DIR / "missing_value_summary.csv",
         index=False
     )
 
-    return overview
-
-
-def create_data_quality_summary(df: pd.DataFrame) -> pd.DataFrame:
-    """
-    Create a data quality summary.
-
-    This checks:
-    - missing values
-    - missing percentage
-    - duplicate rows
-    """
-
-    missing_summary = pd.DataFrame({
-        "missing_count": df.isnull().sum(),
-        "missing_percent": (df.isnull().mean() * 100).round(2),
-    }).sort_values("missing_count", ascending=False)
-
-    duplicate_count = df.duplicated().sum()
-
-    missing_summary.loc["__duplicate_rows__", "missing_count"] = duplicate_count
-    missing_summary.loc["__duplicate_rows__", "missing_percent"] = np.nan
-
-    missing_summary.to_csv(
-        EDA_REPORT_DIR / "data_quality_summary.csv"
+    print_table(
+        "Top Missing Value Summary",
+        missing_summary,
+        max_rows=10
     )
 
-    return missing_summary
 
+# ============================================================
+# DESCRIPTIVE STATISTICS
+# ============================================================
 
-def create_numeric_summary(df: pd.DataFrame) -> pd.DataFrame:
+def run_descriptive_statistics(df: pd.DataFrame) -> None:
     """
-    Create descriptive statistics for numeric columns.
+    Generate descriptive statistics for numeric columns.
     """
 
-    numeric_summary = df.describe().T
+    print_section("2. Descriptive Statistics")
+
+    numeric_summary = df.describe().T.round(2)
 
     numeric_summary.to_csv(
         EDA_REPORT_DIR / "numeric_summary_statistics.csv"
     )
 
-    return numeric_summary
+    print_table(
+        "Numeric Summary Statistics",
+        numeric_summary.reset_index().rename(columns={"index": "feature"}),
+        max_rows=15
+    )
 
 
 # ============================================================
 # HEALTH RISK ANALYSIS
 # ============================================================
 
-def create_health_risk_distribution(df: pd.DataFrame) -> pd.DataFrame:
+def run_health_risk_analysis(df: pd.DataFrame, show_plots: bool = True) -> None:
     """
-    Create frequency and percentage distribution of health risk levels.
+    Analyze health risk target variables.
+
+    Outputs:
+    - health risk distribution table
+    - health risk bar chart
+    - health score histogram
     """
+
+    print_section("3. Health Risk Analysis")
 
     risk_distribution = (
         df["health_risk_level"]
@@ -185,14 +253,15 @@ def create_health_risk_distribution(df: pd.DataFrame) -> pd.DataFrame:
         index=False
     )
 
-    return risk_distribution
+    print_table(
+        "Health Risk Level Distribution",
+        risk_distribution
+    )
 
+    print("\nHealth Score Summary:")
+    print(df["health_score"].describe().round(2).to_string())
 
-def plot_health_risk_distribution(risk_distribution: pd.DataFrame) -> None:
-    """
-    Plot health risk level distribution.
-    """
-
+    # Bar chart: health risk level distribution
     plt.figure(figsize=(8, 5))
     plt.bar(
         risk_distribution["health_risk_level"],
@@ -201,44 +270,27 @@ def plot_health_risk_distribution(risk_distribution: pd.DataFrame) -> None:
     plt.title("Health Risk Level Distribution")
     plt.xlabel("Health Risk Level")
     plt.ylabel("Number of Records")
-    plt.tight_layout()
+    save_plot("health_risk_distribution.png", show_plot=show_plots)
 
-    plt.savefig(
-        EDA_FIGURE_DIR / "health_risk_distribution.png",
-        dpi=300
-    )
-
-    plt.close()
-
-
-def plot_health_score_distribution(df: pd.DataFrame) -> None:
-    """
-    Plot distribution of health scores.
-    """
-
+    # Histogram: health score distribution
     plt.figure(figsize=(8, 5))
     plt.hist(df["health_score"], bins=30)
     plt.title("Health Score Distribution")
     plt.xlabel("Health Score")
     plt.ylabel("Frequency")
-    plt.tight_layout()
-
-    plt.savefig(
-        EDA_FIGURE_DIR / "health_score_distribution.png",
-        dpi=300
-    )
-
-    plt.close()
+    save_plot("health_score_distribution.png", show_plot=show_plots)
 
 
 # ============================================================
-# ACTIVITY AND TIME ANALYSIS
+# ACTIVITY BEHAVIOR ANALYSIS
 # ============================================================
 
-def create_activity_summary(df: pd.DataFrame) -> pd.DataFrame:
+def run_activity_analysis(df: pd.DataFrame) -> None:
     """
-    Create summary statistics for key activity-related variables.
+    Analyze hourly activity and behavior-related variables.
     """
+
+    print_section("4. Activity Behavior Analysis")
 
     activity_columns = [
         "StepTotal",
@@ -256,19 +308,29 @@ def create_activity_summary(df: pd.DataFrame) -> pd.DataFrame:
         if column in df.columns
     ]
 
-    activity_summary = df[available_columns].describe().T
+    activity_summary = df[available_columns].describe().T.round(2)
 
     activity_summary.to_csv(
-        EDA_REPORT_DIR / "activity_summary.csv"
+        EDA_REPORT_DIR / "activity_behavior_summary.csv"
     )
 
-    return activity_summary
+    print_table(
+        "Activity Behavior Summary",
+        activity_summary.reset_index().rename(columns={"index": "feature"}),
+        max_rows=20
+    )
 
 
-def create_health_by_time_period(df: pd.DataFrame) -> pd.DataFrame:
+# ============================================================
+# TIME-BASED ANALYSIS
+# ============================================================
+
+def run_time_period_analysis(df: pd.DataFrame, show_plots: bool = True) -> None:
     """
-    Analyze health score and activity patterns by time period.
+    Analyze average activity and health score by time period.
     """
+
+    print_section("5. Time Period Analysis")
 
     health_by_time = (
         df.groupby("time_period", as_index=False)
@@ -289,13 +351,10 @@ def create_health_by_time_period(df: pd.DataFrame) -> pd.DataFrame:
         index=False
     )
 
-    return health_by_time
-
-
-def plot_health_by_time_period(health_by_time: pd.DataFrame) -> None:
-    """
-    Plot average health score by time period.
-    """
+    print_table(
+        "Average Health Score and Activity by Time Period",
+        health_by_time
+    )
 
     plt.figure(figsize=(8, 5))
     plt.bar(
@@ -305,27 +364,22 @@ def plot_health_by_time_period(health_by_time: pd.DataFrame) -> None:
     plt.title("Average Health Score by Time Period")
     plt.xlabel("Time Period")
     plt.ylabel("Average Health Score")
-    plt.tight_layout()
-
-    plt.savefig(
-        EDA_FIGURE_DIR / "avg_health_score_by_time_period.png",
-        dpi=300
-    )
-
-    plt.close()
+    save_plot("average_health_score_by_time_period.png", show_plot=show_plots)
 
 
 # ============================================================
 # DAILY TREND ANALYSIS
 # ============================================================
 
-def create_daily_health_trend(df: pd.DataFrame) -> pd.DataFrame:
+def run_daily_trend_analysis(df: pd.DataFrame, show_plots: bool = True) -> None:
     """
-    Create daily trend summary for health score, activity, stress, sleep,
+    Analyze daily average trends in health score, activity, sleep, stress,
     and weather risk.
     """
 
-    aggregation_dict = {
+    print_section("6. Daily Trend Analysis")
+
+    aggregation = {
         "average_health_score": ("health_score", "mean"),
         "average_steps": ("StepTotal", "mean"),
         "average_calories": ("Calories", "mean"),
@@ -333,13 +387,12 @@ def create_daily_health_trend(df: pd.DataFrame) -> pd.DataFrame:
         "average_sleep_hours": ("sleep_hours", "mean"),
     }
 
-    # Weather risk is included only if the column exists.
     if "weather_risk_score" in df.columns:
-        aggregation_dict["average_weather_risk"] = ("weather_risk_score", "mean")
+        aggregation["average_weather_risk"] = ("weather_risk_score", "mean")
 
     daily_trend = (
         df.groupby("ActivityDate", as_index=False)
-        .agg(**aggregation_dict)
+        .agg(**aggregation)
     )
 
     numeric_columns = daily_trend.select_dtypes(include="number").columns
@@ -350,13 +403,11 @@ def create_daily_health_trend(df: pd.DataFrame) -> pd.DataFrame:
         index=False
     )
 
-    return daily_trend
-
-
-def plot_daily_health_trend(daily_trend: pd.DataFrame) -> None:
-    """
-    Plot daily average health score trend.
-    """
+    print_table(
+        "Daily Health Trend Preview",
+        daily_trend,
+        max_rows=10
+    )
 
     plt.figure(figsize=(10, 5))
     plt.plot(
@@ -368,24 +419,19 @@ def plot_daily_health_trend(daily_trend: pd.DataFrame) -> None:
     plt.xlabel("Activity Date")
     plt.ylabel("Average Health Score")
     plt.xticks(rotation=45)
-    plt.tight_layout()
-
-    plt.savefig(
-        EDA_FIGURE_DIR / "daily_avg_health_score_trend.png",
-        dpi=300
-    )
-
-    plt.close()
+    save_plot("daily_average_health_score_trend.png", show_plot=show_plots)
 
 
 # ============================================================
 # SLEEP, STRESS, AND LIFESTYLE ANALYSIS
 # ============================================================
 
-def create_sleep_stress_summary(df: pd.DataFrame) -> pd.DataFrame:
+def run_sleep_stress_analysis(df: pd.DataFrame, show_plots: bool = True) -> None:
     """
-    Summarize sleep, stress, screen time, and health score by risk level.
+    Analyze relationships between sleep, stress, screen time, and health risk.
     """
+
+    print_section("7. Sleep, Stress, and Lifestyle Analysis")
 
     sleep_stress_summary = (
         df.groupby("health_risk_level", as_index=False)
@@ -402,17 +448,14 @@ def create_sleep_stress_summary(df: pd.DataFrame) -> pd.DataFrame:
     sleep_stress_summary[numeric_columns] = sleep_stress_summary[numeric_columns].round(2)
 
     sleep_stress_summary.to_csv(
-        EDA_REPORT_DIR / "sleep_stress_summary.csv",
+        EDA_REPORT_DIR / "sleep_stress_lifestyle_summary.csv",
         index=False
     )
 
-    return sleep_stress_summary
-
-
-def plot_stress_vs_health_score(df: pd.DataFrame) -> None:
-    """
-    Create scatter plot of stress level against health score.
-    """
+    print_table(
+        "Sleep, Stress, Screen Time, and Health Risk Summary",
+        sleep_stress_summary
+    )
 
     sample_df = df.sample(
         n=min(3000, len(df)),
@@ -428,24 +471,19 @@ def plot_stress_vs_health_score(df: pd.DataFrame) -> None:
     plt.title("Stress Level vs Health Score")
     plt.xlabel("Stress Level")
     plt.ylabel("Health Score")
-    plt.tight_layout()
-
-    plt.savefig(
-        EDA_FIGURE_DIR / "stress_vs_health_score.png",
-        dpi=300
-    )
-
-    plt.close()
+    save_plot("stress_vs_health_score.png", show_plot=show_plots)
 
 
 # ============================================================
 # WEATHER ANALYSIS
 # ============================================================
 
-def create_weather_health_summary(df: pd.DataFrame) -> pd.DataFrame:
+def run_weather_analysis(df: pd.DataFrame, show_plots: bool = True) -> None:
     """
-    Summarize health score and environmental conditions by weather condition.
+    Analyze weather and environmental risk features.
     """
+
+    print_section("8. Weather and Environmental Analysis")
 
     required_columns = [
         "weather_condition",
@@ -461,11 +499,8 @@ def create_weather_health_summary(df: pd.DataFrame) -> pd.DataFrame:
     ]
 
     if missing_columns:
-        print(
-            "Weather columns missing. Skipping weather health summary. "
-            f"Missing columns: {missing_columns}"
-        )
-        return pd.DataFrame()
+        print(f"Weather columns missing. Skipping weather analysis: {missing_columns}")
+        return
 
     weather_summary = (
         df.groupby("weather_condition", as_index=False)
@@ -487,17 +522,10 @@ def create_weather_health_summary(df: pd.DataFrame) -> pd.DataFrame:
         index=False
     )
 
-    return weather_summary
-
-
-def plot_weather_risk_vs_health_score(df: pd.DataFrame) -> None:
-    """
-    Create scatter plot of weather risk score against health score.
-    """
-
-    if "weather_risk_score" not in df.columns:
-        print("weather_risk_score column not found. Skipping weather plot.")
-        return
+    print_table(
+        "Weather and Health Risk Summary",
+        weather_summary
+    )
 
     sample_df = df.sample(
         n=min(3000, len(df)),
@@ -513,24 +541,19 @@ def plot_weather_risk_vs_health_score(df: pd.DataFrame) -> None:
     plt.title("Weather Risk Score vs Health Score")
     plt.xlabel("Weather Risk Score")
     plt.ylabel("Health Score")
-    plt.tight_layout()
-
-    plt.savefig(
-        EDA_FIGURE_DIR / "weather_risk_vs_health_score.png",
-        dpi=300
-    )
-
-    plt.close()
+    save_plot("weather_risk_vs_health_score.png", show_plot=show_plots)
 
 
 # ============================================================
 # CORRELATION ANALYSIS
 # ============================================================
 
-def create_correlation_analysis(df: pd.DataFrame) -> pd.DataFrame:
+def run_correlation_analysis(df: pd.DataFrame, show_plots: bool = True) -> None:
     """
-    Create correlation matrix for key numeric features.
+    Create correlation matrix for important numeric variables.
     """
+
+    print_section("9. Correlation Analysis")
 
     selected_columns = [
         "StepTotal",
@@ -567,17 +590,16 @@ def create_correlation_analysis(df: pd.DataFrame) -> pd.DataFrame:
         EDA_REPORT_DIR / "correlation_matrix.csv"
     )
 
-    return correlation_matrix
+    if "health_score" in correlation_matrix.columns:
+        health_score_correlations = (
+            correlation_matrix["health_score"]
+            .drop("health_score", errors="ignore")
+            .sort_values(ascending=False)
+            .round(3)
+        )
 
-
-def plot_correlation_matrix(correlation_matrix: pd.DataFrame) -> None:
-    """
-    Plot correlation matrix for key numeric variables.
-    """
-
-    if correlation_matrix.empty:
-        print("Correlation matrix is empty. Skipping correlation plot.")
-        return
+        print("\nTop correlations with health_score:")
+        print(health_score_correlations.head(10).to_string())
 
     columns = list(correlation_matrix.columns)
 
@@ -594,26 +616,21 @@ def plot_correlation_matrix(correlation_matrix: pd.DataFrame) -> None:
         labels=columns
     )
     plt.title("Correlation Matrix of Key Numeric Features")
-    plt.tight_layout()
-
-    plt.savefig(
-        EDA_FIGURE_DIR / "correlation_matrix.png",
-        dpi=300
-    )
-
-    plt.close()
+    save_plot("correlation_matrix.png", show_plot=show_plots)
 
 
 # ============================================================
-# HIGH-RISK PROFILE
+# HEALTH RISK PROFILE
 # ============================================================
 
-def create_health_risk_profile(df: pd.DataFrame) -> pd.DataFrame:
+def run_health_risk_profile(df: pd.DataFrame) -> None:
     """
     Create a summary profile for each health risk level.
     """
 
-    aggregation_dict = {
+    print_section("10. Health Risk Profile")
+
+    aggregation = {
         "average_steps": ("StepTotal", "mean"),
         "average_calories": ("Calories", "mean"),
         "average_intensity": ("TotalIntensity", "mean"),
@@ -626,41 +643,43 @@ def create_health_risk_profile(df: pd.DataFrame) -> pd.DataFrame:
     }
 
     if "weather_risk_score" in df.columns:
-        aggregation_dict["average_weather_risk"] = ("weather_risk_score", "mean")
+        aggregation["average_weather_risk"] = ("weather_risk_score", "mean")
 
-    health_risk_profile = (
+    profile = (
         df.groupby("health_risk_level", as_index=False)
-        .agg(**aggregation_dict)
+        .agg(**aggregation)
     )
 
-    numeric_columns = health_risk_profile.select_dtypes(include="number").columns
-    health_risk_profile[numeric_columns] = health_risk_profile[numeric_columns].round(2)
+    numeric_columns = profile.select_dtypes(include="number").columns
+    profile[numeric_columns] = profile[numeric_columns].round(2)
 
-    health_risk_profile.to_csv(
+    profile.to_csv(
         EDA_REPORT_DIR / "health_risk_profile.csv",
         index=False
     )
 
-    return health_risk_profile
+    print_table(
+        "Health Risk Profile Summary",
+        profile
+    )
 
 
 # ============================================================
-# FINAL SUMMARY
+# COMPLETION SUMMARY
 # ============================================================
 
-def save_eda_completion_summary(
-    df: pd.DataFrame,
-    duplicate_count: int,
-) -> pd.DataFrame:
+def save_completion_summary(df: pd.DataFrame) -> None:
     """
     Save final EDA completion summary.
     """
+
+    print_section("11. EDA Completion Summary")
 
     summary = pd.DataFrame([{
         "dataset_path": str(HOURLY_DATASET_PATH),
         "rows": df.shape[0],
         "columns": df.shape[1],
-        "duplicate_rows": duplicate_count,
+        "duplicate_rows": int(df.duplicated().sum()),
         "total_missing_values": int(df.isnull().sum().sum()),
         "eda_report_folder": str(EDA_REPORT_DIR),
         "eda_figure_folder": str(EDA_FIGURE_DIR),
@@ -671,98 +690,51 @@ def save_eda_completion_summary(
         index=False
     )
 
-    return summary
+    print(summary.to_string(index=False))
 
 
 # ============================================================
 # MAIN EDA RUNNER
 # ============================================================
 
-def run_initial_eda() -> None:
+def run_initial_eda(show_plots: bool = True) -> None:
     """
-    Run the complete initial EDA workflow.
+    Run all EDA steps in order.
 
-    This function:
-    - loads the processed dataset
-    - creates data quality summaries
-    - creates descriptive statistics
-    - creates health risk summaries
-    - creates activity, time, sleep, stress, and weather summaries
-    - saves charts and CSV outputs
+    This function is intentionally kept in one file for now.
+    Later, it can be refactored into separate reusable classes/modules.
     """
 
-    print("Starting initial EDA...")
+    print_section("Starting Story 6: Initial EDA")
 
-    df = load_hourly_dataset()
+    df = load_dataset()
 
-    print(f"Dataset loaded successfully: {df.shape[0]} rows, {df.shape[1]} columns")
+    run_data_quality_analysis(df)
+    run_descriptive_statistics(df)
+    run_health_risk_analysis(df, show_plots=show_plots)
+    run_activity_analysis(df)
+    run_time_period_analysis(df, show_plots=show_plots)
+    run_daily_trend_analysis(df, show_plots=show_plots)
+    run_sleep_stress_analysis(df, show_plots=show_plots)
+    run_weather_analysis(df, show_plots=show_plots)
+    run_correlation_analysis(df, show_plots=show_plots)
+    run_health_risk_profile(df)
+    save_completion_summary(df)
 
-    duplicate_count = int(df.duplicated().sum())
-
-    # Data quality outputs
-    dataset_overview = create_dataset_overview(df)
-    data_quality_summary = create_data_quality_summary(df)
-    numeric_summary = create_numeric_summary(df)
-
-    # Health risk outputs
-    risk_distribution = create_health_risk_distribution(df)
-    plot_health_risk_distribution(risk_distribution)
-    plot_health_score_distribution(df)
-
-    # Activity and time outputs
-    activity_summary = create_activity_summary(df)
-    health_by_time = create_health_by_time_period(df)
-    plot_health_by_time_period(health_by_time)
-
-    # Daily trend outputs
-    daily_trend = create_daily_health_trend(df)
-    plot_daily_health_trend(daily_trend)
-
-    # Sleep, stress, lifestyle outputs
-    sleep_stress_summary = create_sleep_stress_summary(df)
-    plot_stress_vs_health_score(df)
-
-    # Weather outputs
-    weather_summary = create_weather_health_summary(df)
-    plot_weather_risk_vs_health_score(df)
-
-    # Correlation outputs
-    correlation_matrix = create_correlation_analysis(df)
-    plot_correlation_matrix(correlation_matrix)
-
-    # Risk profile outputs
-    health_risk_profile = create_health_risk_profile(df)
-
-    # Completion summary
-    completion_summary = save_eda_completion_summary(
-        df=df,
-        duplicate_count=duplicate_count
-    )
-
-    print("\nInitial EDA completed successfully.")
-    print(f"EDA CSV reports saved to: {EDA_REPORT_DIR}")
-    print(f"EDA figures saved to: {EDA_FIGURE_DIR}")
-    print("\nGenerated summary files:")
-    print("- dataset_overview.csv")
-    print("- data_quality_summary.csv")
-    print("- numeric_summary_statistics.csv")
-    print("- health_risk_distribution.csv")
-    print("- activity_summary.csv")
-    print("- health_by_time_period.csv")
-    print("- daily_health_trend.csv")
-    print("- sleep_stress_summary.csv")
-    print("- weather_health_summary.csv")
-    print("- correlation_matrix.csv")
-    print("- health_risk_profile.csv")
-    print("- eda_completion_summary.csv")
+    print_section("Initial EDA Completed")
+    print(f"CSV reports saved to: {EDA_REPORT_DIR}")
+    print(f"Charts saved to: {EDA_FIGURE_DIR}")
 
 
 def main() -> None:
     """
-    Command-line entry point.
+    Direct execution entry point.
+
+    Run:
+        python -m src.analysis.eda
     """
 
-    run_initial_eda()
+    run_initial_eda(show_plots=True)
 
 
 if __name__ == "__main__":
