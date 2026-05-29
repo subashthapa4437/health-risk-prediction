@@ -317,7 +317,7 @@ data/raw/
 Expected file name:
 
 ```text
-mturkfitbit_export_3.12.16-4.11.16.zip
+fitbit_raw_data.zip 
 ```
 
 The final processed dataset will be created automatically in:
