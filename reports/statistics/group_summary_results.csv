@@ -1,0 +1,14 @@
+group_type,sleep_group,record_count,average_health_score,headache_rate,fatigue_rate,mild_illness_rate,average_sleep_hours,average_stress,average_screen_time,stress_group,screen_time_group,activity_group,weather_risk_group
+sleep_group,Low Sleep,6767,63.961,0.424,1.0,0.2056,3.4699,7.1097,5.9746,,,,
+sleep_group,Moderate Sleep,10297,73.3225,0.1772,0.1908,0.0,6.5875,5.1251,5.8431,,,,
+sleep_group,Normal Sleep,7020,83.2912,0.2134,0.2017,0.0,8.3306,4.4116,6.063,,,,
+stress_group,,5421,55.0965,0.5868,1.0,0.2566,4.4779,8.0126,6.239,High Stress,,,
+stress_group,,5882,91.1668,0.1445,0.1183,0.0,7.3955,3.0218,5.8265,Low Stress,,,
+stress_group,,12781,73.3596,0.1691,0.3154,0.0,6.4172,5.5273,5.8732,Medium Stress,,,
+screen_time_group,,6609,69.5222,0.5571,0.6608,0.0528,6.3405,5.6016,8.2956,,High Screen Time,,
+screen_time_group,,4131,76.6633,0.1394,0.3522,0.0605,5.9903,5.4952,3.0114,,Low Screen Time,,
+screen_time_group,,13344,74.6674,0.1449,0.3242,0.0594,6.2307,5.4056,5.6874,,Moderate Screen Time,,
+activity_group,,13038,82.5225,0.2454,0.4139,0.0134,6.3428,5.094,6.0175,,,Active Hour,
+activity_group,,11046,63.0638,0.2709,0.4302,0.1101,6.0742,5.9242,5.8576,,,Sedentary Hour,
+weather_risk_group,,19637,74.2849,0.2559,0.4234,0.063,6.1977,5.4364,5.9382,,,,No Weather Risk
+weather_risk_group,,4447,70.5641,0.2622,0.4124,0.0346,6.3164,5.6443,5.9703,,,,Weather Risk Present

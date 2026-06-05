@@ -1,0 +1,2 @@
+dataset_path,rows,columns,duplicate_rows,total_missing_values,eda_report_folder,eda_figure_folder
+C:\Users\User\Desktop\Capstone\health-risk-prediction\data\processed\health_risk_hourly_dataset.csv,24084,50,0,0,C:\Users\User\Desktop\Capstone\health-risk-prediction\reports\eda,C:\Users\User\Desktop\Capstone\health-risk-prediction\reports\figures\eda

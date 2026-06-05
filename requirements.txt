@@ -4,5 +4,8 @@ scikit-learn
 pytest
 mysql-connector-python
 requests
+matplotlib
+scipy
+joblib
 
-# run command pip install -r requirements.txt
+# run command : pip install -r requirements.txt
