@@ -1,0 +1,6 @@
+weather_condition,average_temperature,average_humidity,average_weather_risk,average_health_score,record_count
+Rain,12.81,52.01,1.0,70.13,2887
+Clouds,12.76,66.95,0.12,73.78,9425
+Clear,12.78,62.57,0.0,74.09,8436
+Drizzle,12.77,49.63,1.0,74.52,792
+Mist,8.75,57.87,0.0,74.91,2544

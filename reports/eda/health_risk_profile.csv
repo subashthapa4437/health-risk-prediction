@@ -1,0 +1,4 @@
+health_risk_level,average_steps,average_calories,average_intensity,average_sleep_hours,average_sedentary_hours,average_screen_time,average_stress,average_health_score,record_count,average_weather_risk
+Healthy,492.92,114.7,18.11,7.04,7.92,5.59,4.0,89.92,10176,0.16
+High Risk,34.45,68.52,1.62,5.22,21.51,6.52,7.41,48.89,5029,0.24
+Moderate Risk,191.92,85.44,7.69,5.85,15.73,6.03,6.07,68.88,8879,0.23
