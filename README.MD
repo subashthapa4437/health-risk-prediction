@@ -373,6 +373,37 @@ MYSQL_USER = "root"
 MYSQL_PASSWORD = "your_mysql_password_here"
 MYSQL_DATABASE = "health_risk_db"
 ```
+---
+
+## 🔐 Private Configuration
+
+Some sensitive settings such as the MySQL password and OpenWeather API key should be stored in a private configuration file.
+
+Create this file locally:
+
+```text
+src/config_private.py
+```
+
+Add your private credentials inside it:
+
+```python
+MYSQL_PASSWORD = "your_mysql_password_here"
+OPENWEATHER_API_KEY = "your_openweather_api_key_here"
+```
+
+The public configuration file `src/config.py` can import these private values when needed. This keeps private credentials separate from the main project code.
+
+> [!WARNING]
+> Do not push `src/config_private.py` to GitHub. This file may contain private credentials such as database passwords and API keys.
+
+Make sure this file is included in `.gitignore`:
+
+```text
+src/config_private.py
+```
+
+If another team member wants to run the project, they must create their own local `src/config_private.py` file with their own MySQL password and API key.
 
 > [!WARNING]
 > Do not push real passwords, API keys, `.env` files, or private credentials to GitHub.
