@@ -1,0 +1,2 @@
+total_user_day_records,isolation_forest_anomaly_count,isolation_forest_anomaly_rate,zscore_anomaly_count,zscore_anomaly_rate,average_health_score_normal,average_health_score_anomaly,high_risk_rate_normal,high_risk_rate_anomaly,average_stress_normal,average_stress_anomaly,average_sleep_normal,average_sleep_anomaly
+1021,51,0.05,52,0.0509,73.2944,80.1849,0.2103,0.1405,5.5024,4.8882,6.2171,6.1243
