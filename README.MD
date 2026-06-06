@@ -4,19 +4,18 @@
 ![MySQL](https://img.shields.io/badge/Database-MySQL%208.0-orange)
 ![Machine Learning](https://img.shields.io/badge/ML-Scikit--Learn-purple)
 ![Pytest](https://img.shields.io/badge/Testing-Pytest-green)
-![Power BI](https://img.shields.io/badge/Dashboard-Power%20BI-yellow)
 ![Status](https://img.shields.io/badge/Status-Capstone%20In%20Progress-yellow)
 
 ---
 
 ## 📌 Project Overview
 
-This project is a **Master of Data Analytics capstone project** focused on predicting health risk using wearable activity data, lifestyle behavior indicators, environmental factors, statistical analysis, and machine learning models.
+This project is a **Master of Data Analytics capstone project** focused on predicting health risk using wearable activity data, lifestyle behavior indicators, environmental factors, and machine learning techniques.
 
-The project uses the **Fitbit Fitness Tracker Dataset** as the primary data source and enriches it with synthetic lifestyle variables and weather-related environmental features. The final system creates a cleaned and structured hourly health-risk dataset, stores it in MySQL, performs analysis and modeling, and prepares output tables for Power BI dashboard development.
+The project uses the **Fitbit Fitness Tracker Dataset** as the primary data source and enriches it with synthetic lifestyle variables and weather-related environmental context. The final system builds a cleaned hourly health-risk dataset, stores the processed data in MySQL, performs analysis and modeling, and generates report-ready outputs.
 
 > [!NOTE]
-> The final dataset is generated at the **hourly level** because hourly data provides a strong balance between analytical detail, model usefulness, SQL performance, and dashboard usability.
+> The final dataset is generated at the **hourly level** because hourly data provides a strong balance between analytical detail, SQL performance, machine learning usefulness, and system efficiency.
 
 ---
 
@@ -31,14 +30,13 @@ The system is designed to support:
 * Sleep and activity pattern analysis
 * Stress and screen-time analysis
 * Weather and environmental risk analysis
-* Statistical hypothesis testing
+* SQL-based data storage and querying
+* Statistical analysis
 * Machine learning classification
 * Multi-output health outcome prediction
-* Time-series health behavior monitoring
+* Time-series health behavior analysis
 * Lifestyle clustering and segmentation
 * Behavioral anomaly detection
-* SQL-based storage and querying
-* Power BI dashboard development
 
 ---
 
@@ -49,7 +47,7 @@ Wearable devices such as Fitbit collect useful information about physical activi
 This project addresses that gap by combining Fitbit data with synthetic lifestyle variables and weather-related features to create a more complete behavioral health-risk prediction framework.
 
 > [!IMPORTANT]
-> The project does not rely only on raw Fitbit data. It extends the dataset with lifestyle, symptom, time-based, and environmental features to make the analysis more useful for statistical testing, machine learning, clustering, anomaly detection, and Power BI reporting.
+> The project does not rely only on raw Fitbit data. It extends the dataset with lifestyle, symptom, time-based, and environmental features to support health-risk analysis and prediction.
 
 ---
 
@@ -73,11 +71,11 @@ minuteSleep_merged.csv
 data/processed/health_risk_hourly_dataset.csv
 ```
 
-| Dataset Level     | Reason                                             |
-| ----------------- | -------------------------------------------------- |
-| Daily data        | Too small for strong SQL, dashboard, and ML work   |
-| Minute-level data | Too large for early development and dashboard use  |
-| Hourly data       | Best balance between detail, size, and performance |
+| Dataset Level     | Reason                                               |
+| ----------------- | ---------------------------------------------------- |
+| Daily data        | Too small for strong analysis and modeling           |
+| Minute-level data | Too large for early development and repeated testing |
+| Hourly data       | Best balance between detail, size, and performance   |
 
 ---
 
@@ -112,16 +110,14 @@ Lifestyle Clustering
       ↓
 Behavioral Anomaly Detection
       ↓
-Output Tables Loaded Back into MySQL
-      ↓
-Power BI Dashboard Development
+Final Output Generation
 ```
 
 ---
 
-## 🧪 Proposal Hypotheses
+## 🧪 Hypotheses
 
-The statistical analysis is based on the three hypotheses stated in the project proposal.
+The statistical analysis is based on the three hypotheses stated in the project.
 
 ### Hypothesis 1: Sleep and Health Risk
 
@@ -139,7 +135,7 @@ The statistical analysis is based on the three hypotheses stated in the project 
 * **H₁:** More time spent in front of a screen is linked to more tiredness and mild illness.
 
 > [!TIP]
-> Hypothesis testing is used to check whether the proposed lifestyle-health relationships are statistically meaningful. Machine learning is then used to evaluate whether these variables can jointly predict health risk and symptom outcomes.
+> Hypothesis testing checks whether the proposed lifestyle-health relationships are statistically meaningful. Machine learning is then used to evaluate whether these variables can jointly predict health risk and symptom outcomes.
 
 ---
 
@@ -156,77 +152,6 @@ The statistical analysis is based on the three hypotheses stated in the project 
 | 🚨 Anomaly detection         | Isolation Forest and Z-score anomaly detection                       |
 | 🌦️ Environmental analysis   | Weather risk score and weather context                               |
 | 🧪 Simulation                | Synthetic lifestyle and symptom variables                            |
-| 📈 Dashboard preparation     | MySQL output tables for Power BI                                     |
-
----
-
-## 🧩 Key Features Created
-
-### Time-Based Features
-
-* Activity hour
-* Activity date
-* Hour of day
-* Day of week
-* Weekend flag
-* Time period
-
-### Activity and Behavior Features
-
-* Steps
-* Calories
-* Total intensity
-* Average intensity
-* Active hour flag
-* Sedentary hour flag
-* High intensity hour flag
-* Calories per step
-* Rolling 6-hour steps
-* Rolling 6-hour calories
-* Rolling 6-hour intensity
-* Hourly behavior risk
-
-### Daily Health Context Features
-
-* Daily total steps
-* Daily calories
-* Daily sedentary minutes
-* Daily active minutes
-* Sleep duration
-* Sleep efficiency
-* Sleep hours
-* Sedentary hours
-
-### Synthetic Lifestyle Features
-
-* Screen time
-* Caffeine intake
-* Stress level
-* Fatigue
-* Headache
-* Mild illness
-
-### Weather and Environmental Features
-
-* Temperature
-* Humidity
-* Pressure
-* Wind speed
-* Weather condition
-* Heat risk flag
-* Humidity risk flag
-* Wind risk flag
-* Rain flag
-* Weather risk score
-
-### Target Variables
-
-* Health score
-* Health risk level
-* Health risk binary
-
-> [!NOTE]
-> These feature groups are used for EDA, statistical analysis, machine learning, clustering, anomaly detection, time-series analysis, SQL queries, and Power BI dashboard development.
 
 ---
 
@@ -318,26 +243,26 @@ health-risk-prediction/
 
 ## 📁 Main Modules
 
-| File                                   | Purpose                                                           |
-| -------------------------------------- | ----------------------------------------------------------------- |
-| `src/config.py`                        | Stores project paths, database settings, and public configuration |
-| `src/main.py`                          | Main entry point to build the processed dataset                   |
-| `src/pipeline.py`                      | Builds the final processed hourly health-risk dataset             |
-| `src/app_runner.py`                    | Tkinter GUI runner for executing the full pipeline with buttons   |
-| `src/data/data_cleaning.py`            | Cleans Fitbit activity and sleep data                             |
-| `src/data/data_simulation.py`          | Generates synthetic lifestyle and symptom variables               |
-| `src/data/weather_integration.py`      | Adds weather and environmental features                           |
-| `src/database/mysql_connection.py`     | Tests MySQL connection                                            |
-| `src/database/mysql_loader.py`         | Loads processed data into MySQL                                   |
-| `src/database/model_output_loader.py`  | Loads model and analysis outputs into MySQL for Power BI          |
-| `src/analysis/eda.py`                  | Performs exploratory data analysis                                |
-| `src/analysis/statistical_analysis.py` | Tests proposal hypotheses and statistical relationships           |
-| `src/analysis/time_series_analysis.py` | Creates daily and rolling health behavior trends                  |
-| `src/models/health_risk_model.py`      | Builds health risk classification models                          |
-| `src/models/multi_output_model.py`     | Predicts headache, fatigue, and mild illness together             |
-| `src/models/model_diagnostics.py`      | Evaluates overfitting, underfitting, and model robustness         |
-| `src/models/clustering.py`             | Performs K-Means lifestyle segmentation                           |
-| `src/models/anomaly_detection.py`      | Detects unusual behavioral patterns                               |
+| File                                   | Purpose                                                            |
+| -------------------------------------- | ------------------------------------------------------------------ |
+| `src/config.py`                        | Stores project paths, database settings, and public configuration  |
+| `src/main.py`                          | Main entry point to build the processed dataset                    |
+| `src/pipeline.py`                      | Builds the final processed hourly health-risk dataset              |
+| `src/app_runner.py`                    | Tkinter GUI runner for executing the project pipeline with buttons |
+| `src/data/data_cleaning.py`            | Cleans Fitbit activity and sleep data                              |
+| `src/data/data_simulation.py`          | Generates synthetic lifestyle and symptom variables                |
+| `src/data/weather_integration.py`      | Adds weather and environmental features                            |
+| `src/database/mysql_connection.py`     | Tests MySQL connection                                             |
+| `src/database/mysql_loader.py`         | Loads processed data into MySQL                                    |
+| `src/database/model_output_loader.py`  | Loads generated analysis/model outputs into MySQL                  |
+| `src/analysis/eda.py`                  | Performs exploratory data analysis                                 |
+| `src/analysis/statistical_analysis.py` | Tests proposal hypotheses and statistical relationships            |
+| `src/analysis/time_series_analysis.py` | Creates daily and rolling health behavior trends                   |
+| `src/models/health_risk_model.py`      | Builds health risk classification models                           |
+| `src/models/multi_output_model.py`     | Predicts headache, fatigue, and mild illness together              |
+| `src/models/model_diagnostics.py`      | Evaluates overfitting, underfitting, and model robustness          |
+| `src/models/clustering.py`             | Performs K-Means lifestyle segmentation                            |
+| `src/models/anomaly_detection.py`      | Detects unusual behavioral patterns                                |
 
 ---
 
@@ -372,15 +297,19 @@ hourly_behavior
 | `hourly_behavior`      | Stores hourly activity, rolling features, health score, and risk labels |
 
 > [!TIP]
-> This relational design avoids keeping everything in one flat file and makes the data easier to query, join, analyze, model, and connect to Power BI.
+> This relational design avoids keeping everything in one flat file and makes the data easier to query, join, analyze, and model.
 
 ---
 
-## 📈 Power BI Output Tables
+## 📤 Generated Output Tables
 
-After analysis and modeling, important output files are loaded back into MySQL so that Power BI can use them directly.
+After analysis and modeling, important CSV outputs can be loaded back into MySQL using:
 
-### Output Tables
+```bash
+python -m src.database.model_output_loader
+```
+
+Generated output tables include:
 
 ```text
 health_risk_model_predictions
@@ -398,21 +327,8 @@ anomaly_feature_profile
 zscore_anomaly_summary
 ```
 
-| Table                           | Purpose                                                       |
-| ------------------------------- | ------------------------------------------------------------- |
-| `health_risk_model_predictions` | Stores actual vs predicted health risk results                |
-| `multi_output_predictions`      | Stores predicted headache, fatigue, and mild illness outcomes |
-| `model_comparison`              | Stores model performance comparison                           |
-| `multi_output_target_metrics`   | Stores per-target multi-output model performance              |
-| `time_series_daily_summary`     | Stores daily health behavior trends                           |
-| `time_series_rolling_summary`   | Stores 7-day rolling trend values                             |
-| `time_series_hourly_summary`    | Stores hourly and time-period summaries                       |
-| `lifestyle_cluster_assignments` | Stores lifestyle segment labels for user-day records          |
-| `lifestyle_cluster_profile`     | Stores average feature profile for each cluster               |
-| `behavioral_anomaly_records`    | Stores anomaly flags and anomaly scores                       |
-| `anomaly_detection_summary`     | Stores overall anomaly summary                                |
-| `anomaly_feature_profile`       | Compares normal and anomalous behavior                        |
-| `zscore_anomaly_summary`        | Stores feature-level Z-score anomaly results                  |
+> [!NOTE]
+> These output tables store generated model results, analysis summaries, clustering results, and anomaly detection results for later review and reporting.
 
 ---
 
@@ -495,23 +411,6 @@ The easiest way to run the project is through the Tkinter GUI runner.
 ```bash
 python -m src.app_runner
 ```
-
-The GUI includes buttons for:
-
-* Test Database Connection
-* Build Dataset
-* Load Dataset into MySQL
-* Run EDA
-* Run Statistical Analysis
-* Run Health Risk Model
-* Run Multi-Output Model
-* Run Model Diagnostics
-* Run Time-Series Analysis
-* Run Lifestyle Clustering
-* Run Anomaly Detection
-* Load Outputs into MySQL
-* Run Tests
-* Run Full Pipeline
 
 > [!TIP]
 > Use **Run Full Pipeline** when you want to execute the complete project workflow in order.
@@ -598,45 +497,11 @@ python -m src.models.clustering
 python -m src.models.anomaly_detection
 ```
 
-### 12. Load Analysis and Model Outputs into MySQL
+### 12. Load Generated Outputs into MySQL
 
 ```bash
 python -m src.database.model_output_loader
 ```
-
----
-
-## 📊 Generated Reports and Outputs
-
-Generated outputs are saved in the `reports/` folder.
-
-```text
-reports/statistics/
-reports/models/
-reports/model_diagnostics/
-reports/time_series/
-reports/clustering/
-reports/anomalies/
-reports/figures/
-```
-
-Saved machine learning model files are stored in:
-
-```text
-models/outputs/
-```
-
-### Main Outputs
-
-| Output Folder                | Description                                                      |
-| ---------------------------- | ---------------------------------------------------------------- |
-| `reports/statistics/`        | Hypothesis test results, correlations, statistical summaries     |
-| `reports/models/`            | Model comparison, predictions, classification reports            |
-| `reports/model_diagnostics/` | Train/test comparison, learning curve values, validation results |
-| `reports/time_series/`       | Daily trends, rolling trends, hourly summaries                   |
-| `reports/clustering/`        | Cluster assignments, cluster profile summaries                   |
-| `reports/anomalies/`         | Anomaly records, anomaly summaries, Z-score results              |
-| `reports/figures/`           | Saved charts for report and dashboard evidence                   |
 
 ---
 
@@ -669,26 +534,35 @@ Expected output:
 
 ---
 
-## 📊 Power BI Dashboard Preparation
+## 📊 Generated Reports and Outputs
 
-The final dashboard should connect Power BI to the MySQL database and use both core database tables and generated output tables.
+Generated outputs are saved in the `reports/` folder.
 
-Recommended dashboard sections:
+```text
+reports/statistics/
+reports/models/
+reports/model_diagnostics/
+reports/time_series/
+reports/clustering/
+reports/anomalies/
+reports/figures/
+```
 
-* Health risk overview
-* Health score and risk distribution
-* Activity and sedentary behavior
-* Sleep, stress, and screen time
-* Weather and environmental risk
-* Health risk prediction results
-* Multi-output symptom prediction
-* Model performance comparison
-* Lifestyle clusters
-* Behavioral anomalies
-* Time-series health trends
+Saved machine learning model files are stored in:
 
-> [!IMPORTANT]
-> Run `python -m src.database.model_output_loader` before connecting Power BI if you want model predictions, clustering labels, time-series summaries, and anomaly results available in MySQL.
+```text
+models/outputs/
+```
+
+| Output Folder                | Description                                                          |
+| ---------------------------- | -------------------------------------------------------------------- |
+| `reports/statistics/`        | Hypothesis test results, correlations, and statistical summaries     |
+| `reports/models/`            | Model comparison, predictions, and classification reports            |
+| `reports/model_diagnostics/` | Train/test comparison, learning curve values, and validation results |
+| `reports/time_series/`       | Daily trends, rolling trends, and hourly summaries                   |
+| `reports/clustering/`        | Cluster assignments and cluster profile summaries                    |
+| `reports/anomalies/`         | Anomaly records, anomaly summaries, and Z-score results              |
+| `reports/figures/`           | Saved charts for analysis and report evidence                        |
 
 ---
 
@@ -710,39 +584,6 @@ These should be ignored using `.gitignore`.
 
 > [!WARNING]
 > Do not push private credentials, API keys, database passwords, or raw private data to GitHub.
-
----
-
-## 🧪 Current Project Status
-
-### Completed
-
-* Data cleaning pipeline
-* Synthetic lifestyle feature generation
-* Weather feature integration
-* Health score creation
-* Final hourly dataset generation
-* MySQL connection setup
-* MySQL schema design
-* MySQL data loading pipeline
-* Exploratory data analysis
-* Statistical hypothesis testing
-* Health risk prediction model
-* Multi-output health outcome model
-* Model diagnostics and fit evaluation
-* Time-series analysis
-* Lifestyle clustering
-* Behavioral anomaly detection
-* Output loader for Power BI tables
-* Tkinter GUI project runner
-* Simple model workflow tests
-
-### Upcoming Work
-
-* Final Power BI dashboard development
-* Dashboard screenshots and report integration
-* Final capstone report
-* Final presentation preparation
 
 ---
 
@@ -776,4 +617,4 @@ Create a pull request and request peer review before merging into `main`.
 
 This project builds a complete analytics pipeline for digital lifestyle-based health risk prediction. It transforms raw Fitbit data into a cleaned, enriched, SQL-ready, and model-ready dataset by adding synthetic lifestyle variables, environmental weather features, rolling time-series features, and health risk labels.
 
-The project now supports exploratory analysis, statistical hypothesis testing, machine learning prediction, multi-output symptom prediction, model diagnostics, time-series analysis, clustering, anomaly detection, MySQL output loading, GUI-based execution, and future Power BI dashboard development.
+The project supports exploratory analysis, statistical hypothesis testing, health risk prediction, multi-output symptom prediction, model diagnostics, time-series analysis, clustering, anomaly detection, MySQL output loading, GUI-based execution, and final report preparation.
