@@ -182,6 +182,7 @@ dmypy.json
 cython_debug/
 
 #data
+reports
 data/raw/
 data/processed/
 src/config_private.py
