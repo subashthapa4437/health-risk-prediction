@@ -1,0 +1,5 @@
+model_name,subset_accuracy,hamming_loss,train_mean_f1,test_mean_f1,train_test_f1_gap,fit_status
+Decision Tree,1.0,0.0,1.0,1.0,0.0,Acceptable fit
+Random Forest,1.0,0.0,1.0,1.0,0.0,Acceptable fit
+Gradient Boosting,1.0,0.0,1.0,1.0,0.0,Acceptable fit
+Logistic Regression,0.7451,0.0983,0.8093,0.7958,0.0136,Acceptable fit
