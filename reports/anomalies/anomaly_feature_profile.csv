@@ -1,3 +1,0 @@
-is_anomaly,average_health_score,high_risk_rate,daily_total_steps,daily_active_minutes,daily_sedentary_minutes,sleep_hours,sedentary_hours,screen_time_hours,caffeine_intake,stress_level,headache_rate,fatigue_rate,mild_illness_rate,average_weather_risk,record_type
-0,73.2944,0.2103,6410.567,514.4423,819.4753,6.2171,13.6579,5.94,2.0093,5.5024,0.2546,0.4237,0.0588,0.183,Normal
-1,80.1849,0.1405,14821.2157,670.2157,646.7843,6.1243,10.7797,6.0033,2.2549,4.8882,0.2941,0.3922,0.0588,0.5196,Anomaly

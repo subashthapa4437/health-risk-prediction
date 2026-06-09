@@ -1,946 +1,1463 @@
 """
-Model Diagnostics and Fit Evaluation
+Health Risk Model Diagnostics
+-----------------------------
 
-Project:
-Predicting Health Risk from Digital Lifestyle Behavior using Machine Learning
-and Behavioral Analytics
-
-Purpose:
-This script checks whether the trained models are overfitting, underfitting,
-or generalizing well.
-
-Why this is needed:
-The capstone rubric requires model diagnostics, robustness checks, and proper
-model evaluation. Accuracy alone is not enough. We must also compare training
-and testing performance, cross-validation performance, and learning behavior.
-
-This script evaluates:
-1. Health risk classification models
-2. Multi-output health outcome models
+This module checks model reliability after feature engineering and tuning.
 
 Diagnostics included:
-- Train vs test F1-score comparison
-- Train/test performance gap
-- Cross-validation mean and standard deviation
-- Learning curve for the best health-risk model
-- Validation curve for Random Forest max_depth
-- Validation curve for Gradient Boosting learning_rate
-- Fit status: acceptable fit, possible overfitting, or possible underfitting
+- Cross-validation comparison
+- Train vs test performance gap
+- Bootstrap confidence intervals
+- Learning curve
+- Validation curve
+- Calibration curve
+- ROC curve
+- Confusion matrix
+- Feature importance
 
-Run:
+Run from project root:
     python -m src.models.model_diagnostics
 """
 
-from __future__ import annotations
-
-from dataclasses import dataclass
-from typing import Any
+from pathlib import Path
+import warnings
 
 import numpy as np
 import pandas as pd
 
-# Use non-GUI backend to avoid Tkinter threading errors on Windows.
-# This saves charts as PNG without opening chart windows.
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-from sklearn.ensemble import RandomForestClassifier, GradientBoostingClassifier
+from sklearn.base import clone
+from sklearn.calibration import calibration_curve
 from sklearn.metrics import (
     accuracy_score,
     precision_score,
     recall_score,
     f1_score,
     roc_auc_score,
+    roc_curve,
+    confusion_matrix,
+    classification_report,
+    make_scorer,
 )
 from sklearn.model_selection import (
+    GroupKFold,
+    StratifiedKFold,
+    GroupShuffleSplit,
     train_test_split,
-    cross_val_score,
+    cross_validate,
     learning_curve,
     validation_curve,
 )
-from sklearn.pipeline import Pipeline
 
-from src.config import ROOT_DIR, DEFAULT_RANDOM_STATE
+import joblib
+
 from src.models.health_risk_model import HealthRiskModelBuilder
-from src.models.multi_output_model import MultiOutputHealthModelBuilder
 
 
-# ============================================================
-# OUTPUT DIRECTORIES
-# ============================================================
+warnings.filterwarnings("ignore")
 
-DIAGNOSTIC_REPORT_DIR = ROOT_DIR / "reports" / "model_diagnostics"
-DIAGNOSTIC_FIGURE_DIR = ROOT_DIR / "reports" / "figures" / "model_diagnostics"
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+DIAGNOSTIC_REPORT_DIR = PROJECT_ROOT / "reports" / "model_diagnostics"
+DIAGNOSTIC_FIGURE_DIR = PROJECT_ROOT / "reports" / "figures" / "model_diagnostics"
+MODEL_OUTPUT_DIR = PROJECT_ROOT / "models" / "outputs"
 
 DIAGNOSTIC_REPORT_DIR.mkdir(parents=True, exist_ok=True)
 DIAGNOSTIC_FIGURE_DIR.mkdir(parents=True, exist_ok=True)
+MODEL_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
 
-# ============================================================
-# TERMINAL HELPERS
-# ============================================================
-
-def print_section(title: str) -> None:
+class HealthRiskModelDiagnostics:
     """
-    Print a clean section title in terminal.
+    Runs diagnostic tests for health-risk classification models.
     """
 
-    print("\n" + "=" * 80)
-    print(title)
-    print("=" * 80)
+    def __init__(self, random_state: int = 42, n_splits: int = 3):
+        self.random_state = random_state
+        self.n_splits = n_splits
 
+        self.builder = HealthRiskModelBuilder(random_state=random_state)
 
-def print_table(title: str, table: pd.DataFrame, max_rows: int = 10) -> None:
-    """
-    Print a DataFrame neatly in terminal.
-    """
+        self.df = None
+        self.X = None
+        self.y = None
+        self.groups = None
 
-    print_section(title)
+        self.X_train = None
+        self.X_test = None
+        self.y_train = None
+        self.y_test = None
 
-    if table.empty:
-        print("No data available.")
-        return
+        self.models = {}
+        self.cv_name = None
 
-    print(table.head(max_rows).to_string(index=False))
+        self.cv_results_df = None
+        self.train_test_df = None
+        self.bootstrap_df = None
 
+        self.best_model_name = None
+        self.best_model = None
+        self.best_threshold = 0.50
 
-# ============================================================
-# DIAGNOSTIC HELPER FUNCTIONS
-# ============================================================
+    # ------------------------------------------------------------------
+    # Data preparation
+    # ------------------------------------------------------------------
 
-def classify_fit_status(
-    train_f1: float,
-    test_f1: float,
-    cv_std: float | None = None,
-) -> str:
-    """
-    Classify model fit condition.
-
-    Interpretation:
-    - High train score but much lower test score means possible overfitting.
-    - Low train and low test score means possible underfitting.
-    - High CV standard deviation may indicate unstable model performance.
-    """
-
-    train_test_gap = train_f1 - test_f1
-
-    if train_f1 >= 0.90 and train_test_gap >= 0.10:
-        return "Possible overfitting"
-
-    if train_f1 < 0.60 and test_f1 < 0.60:
-        return "Possible underfitting"
-
-    if cv_std is not None and cv_std > 0.05:
-        return "Potentially unstable across validation folds"
-
-    return "Acceptable fit"
-
-
-def sample_for_curve(
-    X: pd.DataFrame,
-    y: pd.Series,
-    max_rows: int = 8000,
-    random_state: int = DEFAULT_RANDOM_STATE,
-) -> tuple[pd.DataFrame, pd.Series]:
-    """
-    Reduce dataset size for learning and validation curves.
-
-    Learning curves repeatedly train models, so using the full dataset may
-    take a long time. This keeps diagnostics practical while still reliable.
-    """
-
-    if len(X) <= max_rows:
-        return X, y
-
-    X_sample, _, y_sample, _ = train_test_split(
-        X,
-        y,
-        train_size=max_rows,
-        random_state=random_state,
-        stratify=y,
-    )
-
-    return X_sample, y_sample
-
-
-def dataframe_to_markdown(df: pd.DataFrame) -> str:
-    """
-    Convert DataFrame to simple Markdown table without requiring tabulate.
-    """
-
-    if df.empty:
-        return "No data available.\n"
-
-    columns = list(df.columns)
-
-    header = "| " + " | ".join(columns) + " |"
-    separator = "| " + " | ".join(["---"] * len(columns)) + " |"
-
-    rows = []
-
-    for _, row in df.iterrows():
-        values = [str(row[column]) for column in columns]
-        rows.append("| " + " | ".join(values) + " |")
-
-    return "\n".join([header, separator] + rows) + "\n"
-
-
-# ============================================================
-# MAIN DIAGNOSTICS CLASS
-# ============================================================
-
-@dataclass
-class ModelDiagnosticsRunner:
-    """
-    Runs diagnostics for health risk classification and multi-output models.
-    """
-
-    random_state: int = DEFAULT_RANDOM_STATE
-    test_size: float = 0.2
-
-    # --------------------------------------------------------
-    # HEALTH RISK MODEL DIAGNOSTICS
-    # --------------------------------------------------------
-
-    def run_health_risk_diagnostics(self) -> pd.DataFrame:
+    def prepare_dataset(self):
         """
-        Run diagnostics for health risk classification models.
-
-        Models:
-        - Logistic Regression
-        - Decision Tree
-        - Random Forest
-        - Gradient Boosting
+        Load data and apply the same preparation process as the main model file.
         """
 
-        print_section("Health Risk Model Diagnostics")
+        print("\nPreparing diagnostic dataset...")
 
-        builder = HealthRiskModelBuilder(
+        raw_df = self.builder.load_data()
+
+        df = self.builder.create_target(raw_df)
+        df = self.builder.add_feature_engineering(df)
+
+        feature_columns = self.builder.select_features(df)
+
+        X = df[feature_columns].copy()
+        y = df[self.builder.target_column].copy()
+
+        groups = self.builder.find_group_column(df)
+
+        self.df = df
+        self.X = X
+        self.y = y
+        self.groups = groups
+
+        if groups is not None and groups.nunique() >= 4:
+            print(f"\nUsing group-based train/test split by: {self.builder.group_column_used}")
+
+            splitter = GroupShuffleSplit(
+                n_splits=1,
+                test_size=0.25,
+                random_state=self.random_state,
+            )
+
+            train_idx, test_idx = next(splitter.split(X, y, groups))
+
+            self.X_train = X.iloc[train_idx].copy()
+            self.X_test = X.iloc[test_idx].copy()
+            self.y_train = y.iloc[train_idx].copy()
+            self.y_test = y.iloc[test_idx].copy()
+
+            if self.y_train.nunique() < 2 or self.y_test.nunique() < 2:
+                print("Group split created one-class data. Using stratified split.")
+                self.create_stratified_split()
+
+        else:
+            print("\nNo valid group column found. Using stratified split.")
+            self.create_stratified_split()
+
+        self.builder.X_train = self.X_train
+        self.builder.X_test = self.X_test
+        self.builder.y_train = self.y_train
+        self.builder.y_test = self.y_test
+
+        preprocessor = self.builder.build_preprocessor(self.X_train)
+        self.models = self.builder.build_models(preprocessor)
+
+        print("\nDiagnostic dataset ready.")
+        print(f"Total records   : {len(self.X):,}")
+        print(f"Training records: {len(self.X_train):,}")
+        print(f"Test records    : {len(self.X_test):,}")
+        print(f"Total features  : {len(self.builder.feature_columns)}")
+
+        print("\nTarget distribution:")
+        print(self.y.value_counts())
+
+    def create_stratified_split(self):
+        """
+        Create stratified train/test split.
+        """
+
+        self.X_train, self.X_test, self.y_train, self.y_test = train_test_split(
+            self.X,
+            self.y,
+            test_size=0.25,
             random_state=self.random_state,
-            test_size=self.test_size,
+            stratify=self.y,
         )
 
-        df = builder.load_dataset_from_mysql()
+    # ------------------------------------------------------------------
+    # Cross-validation setup
+    # ------------------------------------------------------------------
 
-        X, y, numeric_features, categorical_features, _ = builder.prepare_model_data(df)
+    def get_cv_strategy(self):
+        """
+        Return cross-validation strategy.
+        """
 
-        X_train, X_test, y_train, y_test = train_test_split(
-            X,
-            y,
-            test_size=self.test_size,
+        if self.groups is not None and self.groups.nunique() >= self.n_splits:
+            self.cv_name = "GroupKFold"
+            return GroupKFold(n_splits=self.n_splits), self.groups
+
+        self.cv_name = "StratifiedKFold"
+        return StratifiedKFold(
+            n_splits=self.n_splits,
+            shuffle=True,
             random_state=self.random_state,
-            stratify=y,
+        ), None
+
+    def get_stratified_cv_strategy(self):
+        """
+        Return stratified cross-validation fallback.
+        """
+
+        self.cv_name = "StratifiedKFold"
+
+        return StratifiedKFold(
+            n_splits=self.n_splits,
+            shuffle=True,
+            random_state=self.random_state,
+        ), None
+
+    # ------------------------------------------------------------------
+    # Prediction and scoring helpers
+    # ------------------------------------------------------------------
+
+    def get_probability(self, model, X):
+        """
+        Get predicted probability for the high-risk class.
+        """
+
+        if hasattr(model, "predict_proba"):
+            return model.predict_proba(X)[:, 1]
+
+        if hasattr(model, "decision_function"):
+            scores = model.decision_function(X)
+            scores = np.clip(scores, -50, 50)
+            return 1 / (1 + np.exp(-scores))
+
+        return model.predict(X)
+
+    def evaluate_predictions(self, y_true, y_prob, threshold: float) -> dict:
+        """
+        Evaluate predictions at one threshold.
+        """
+
+        y_pred = (y_prob >= threshold).astype(int)
+
+        try:
+            roc_auc = roc_auc_score(y_true, y_prob)
+        except Exception:
+            roc_auc = np.nan
+
+        return {
+            "threshold": threshold,
+            "accuracy": accuracy_score(y_true, y_pred),
+            "precision": precision_score(y_true, y_pred, zero_division=0),
+            "recall": recall_score(y_true, y_pred, zero_division=0),
+            "f1_score": f1_score(y_true, y_pred, zero_division=0),
+            "roc_auc": roc_auc,
+        }
+
+    def balanced_score(self, result: dict) -> float:
+        """
+        Balanced score used for threshold and model selection.
+        """
+
+        roc_auc = 0 if np.isnan(result["roc_auc"]) else result["roc_auc"]
+
+        return (
+            0.40 * result["accuracy"]
+            + 0.30 * result["f1_score"]
+            + 0.15 * result["recall"]
+            + 0.15 * roc_auc
         )
 
-        preprocessor = builder.build_preprocessor(
-            numeric_features=numeric_features,
-            categorical_features=categorical_features,
-        )
+    def find_best_threshold(self, y_true, y_prob):
+        """
+        Select threshold using balanced score.
+        """
 
-        models = builder.build_models(preprocessor)
+        rows = []
 
-        diagnostic_results = []
+        for threshold in np.arange(0.10, 0.91, 0.01):
+            result = self.evaluate_predictions(
+                y_true=y_true,
+                y_prob=y_prob,
+                threshold=threshold,
+            )
+
+            result["balanced_score"] = self.balanced_score(result)
+            rows.append(result)
+
+        threshold_df = pd.DataFrame(rows)
+        best_row = threshold_df.loc[threshold_df["balanced_score"].idxmax()]
+
+        return float(best_row["threshold"]), threshold_df
+
+    # ------------------------------------------------------------------
+    # Cross-validation
+    # ------------------------------------------------------------------
+
+    def run_cross_validation(self):
+        """
+        Run cross-validation for all models.
+        """
+
+        print("\nRunning cross-validation...")
+
+        scoring = {
+            "accuracy": "accuracy",
+            "precision": make_scorer(precision_score, zero_division=0),
+            "recall": make_scorer(recall_score, zero_division=0),
+            "f1": make_scorer(f1_score, zero_division=0),
+            "roc_auc": "roc_auc",
+        }
+
+        cv, cv_groups = self.get_cv_strategy()
+
+        rows = []
+
+        for model_name, model in self.models.items():
+            print(f"\nCross-validating: {model_name}")
+
+            try:
+                if cv_groups is not None:
+                    scores = cross_validate(
+                        model,
+                        self.X,
+                        self.y,
+                        cv=cv,
+                        groups=cv_groups,
+                        scoring=scoring,
+                        n_jobs=1,
+                        error_score=np.nan,
+                    )
+                else:
+                    scores = cross_validate(
+                        model,
+                        self.X,
+                        self.y,
+                        cv=cv,
+                        scoring=scoring,
+                        n_jobs=1,
+                        error_score=np.nan,
+                    )
+
+            except Exception as error:
+                print(f"{model_name} failed with {self.cv_name}: {error}")
+                print("Using StratifiedKFold fallback.")
+
+                fallback_cv, _ = self.get_stratified_cv_strategy()
+
+                scores = cross_validate(
+                    model,
+                    self.X,
+                    self.y,
+                    cv=fallback_cv,
+                    scoring=scoring,
+                    n_jobs=1,
+                    error_score=np.nan,
+                )
+
+            row = {
+                "model_name": model_name,
+                "cv_method": self.cv_name,
+
+                "accuracy_mean": np.nanmean(scores["test_accuracy"]),
+                "accuracy_std": np.nanstd(scores["test_accuracy"]),
+
+                "precision_mean": np.nanmean(scores["test_precision"]),
+                "precision_std": np.nanstd(scores["test_precision"]),
+
+                "recall_mean": np.nanmean(scores["test_recall"]),
+                "recall_std": np.nanstd(scores["test_recall"]),
+
+                "f1_mean": np.nanmean(scores["test_f1"]),
+                "f1_std": np.nanstd(scores["test_f1"]),
+
+                "roc_auc_mean": np.nanmean(scores["test_roc_auc"]),
+                "roc_auc_std": np.nanstd(scores["test_roc_auc"]),
+            }
+
+            row["diagnostic_score"] = (
+                0.40 * row["accuracy_mean"]
+                + 0.30 * row["f1_mean"]
+                + 0.15 * row["recall_mean"]
+                + 0.15 * row["roc_auc_mean"]
+            )
+
+            rows.append(row)
+
+            print(
+                f"{model_name} | "
+                f"Accuracy: {row['accuracy_mean']:.4f} ± {row['accuracy_std']:.4f} | "
+                f"F1: {row['f1_mean']:.4f} ± {row['f1_std']:.4f} | "
+                f"ROC-AUC: {row['roc_auc_mean']:.4f} ± {row['roc_auc_std']:.4f}"
+            )
+
+        results_df = pd.DataFrame(rows)
+        results_df = results_df.sort_values("diagnostic_score", ascending=False)
+
+        self.cv_results_df = results_df
+
+        output_path = DIAGNOSTIC_REPORT_DIR / "cross_validation_results.csv"
+        results_df.to_csv(output_path, index=False)
+
+        print(f"\nSaved cross-validation results: {output_path}")
+
+        return results_df
+
+    # ------------------------------------------------------------------
+    # Train/test diagnostics
+    # ------------------------------------------------------------------
+
+    def run_train_test_diagnostics(self):
+        """
+        Evaluate train/test gap and select diagnostic best model.
+        """
+
+        print("\nRunning train/test diagnostics...")
+
+        rows = []
         trained_models = {}
 
-        for model_name, model in models.items():
-            print(f"Running diagnostics for: {model_name}")
+        for model_name, model in self.models.items():
+            print(f"\nTraining diagnostic model: {model_name}")
 
-            model.fit(X_train, y_train)
-            trained_models[model_name] = model
-
-            train_pred = model.predict(X_train)
-            test_pred = model.predict(X_test)
-
-            train_f1 = f1_score(y_train, train_pred, zero_division=0)
-            test_f1 = f1_score(y_test, test_pred, zero_division=0)
-
-            test_accuracy = accuracy_score(y_test, test_pred)
-            test_precision = precision_score(y_test, test_pred, zero_division=0)
-            test_recall = recall_score(y_test, test_pred, zero_division=0)
-
-            if hasattr(model, "predict_proba"):
-                test_probability = model.predict_proba(X_test)[:, 1]
-                roc_auc = roc_auc_score(y_test, test_probability)
-            else:
-                roc_auc = np.nan
-
-            cv_scores = cross_val_score(
-                model,
-                X,
-                y,
-                cv=5,
-                scoring="f1",
-                n_jobs=-1,
+            X_fit, X_val, y_fit, y_val = train_test_split(
+                self.X_train,
+                self.y_train,
+                test_size=0.20,
+                random_state=self.random_state,
+                stratify=self.y_train,
             )
 
-            cv_mean = cv_scores.mean()
-            cv_std = cv_scores.std()
+            model_for_threshold = clone(model)
+            model_for_threshold.fit(X_fit, y_fit)
 
-            train_test_gap = train_f1 - test_f1
+            val_prob = self.get_probability(model_for_threshold, X_val)
+            best_threshold, threshold_df = self.find_best_threshold(y_val, val_prob)
 
-            fit_status = classify_fit_status(
-                train_f1=train_f1,
-                test_f1=test_f1,
-                cv_std=cv_std,
+            threshold_path = (
+                DIAGNOSTIC_REPORT_DIR
+                / f"diagnostic_thresholds_{model_name.lower().replace(' ', '_')}.csv"
+            )
+            threshold_df.to_csv(threshold_path, index=False)
+
+            final_model = clone(model)
+            final_model.fit(self.X_train, self.y_train)
+
+            train_prob = self.get_probability(final_model, self.X_train)
+            test_prob = self.get_probability(final_model, self.X_test)
+
+            train_result = self.evaluate_predictions(
+                self.y_train,
+                train_prob,
+                best_threshold,
             )
 
-            diagnostic_results.append({
+            test_result = self.evaluate_predictions(
+                self.y_test,
+                test_prob,
+                best_threshold,
+            )
+
+            row = {
                 "model_name": model_name,
-                "train_f1": round(float(train_f1), 4),
-                "test_accuracy": round(float(test_accuracy), 4),
-                "test_precision": round(float(test_precision), 4),
-                "test_recall": round(float(test_recall), 4),
-                "test_f1": round(float(test_f1), 4),
-                "roc_auc": round(float(roc_auc), 4) if not pd.isna(roc_auc) else np.nan,
-                "train_test_f1_gap": round(float(train_test_gap), 4),
-                "cv_f1_mean": round(float(cv_mean), 4),
-                "cv_f1_std": round(float(cv_std), 4),
-                "fit_status": fit_status,
-            })
+                "threshold": best_threshold,
 
-        diagnostics_df = pd.DataFrame(diagnostic_results)
+                "train_accuracy": train_result["accuracy"],
+                "train_precision": train_result["precision"],
+                "train_recall": train_result["recall"],
+                "train_f1": train_result["f1_score"],
+                "train_roc_auc": train_result["roc_auc"],
 
-        diagnostics_df = (
-            diagnostics_df
-            .sort_values("test_f1", ascending=False)
-            .reset_index(drop=True)
-        )
+                "test_accuracy": test_result["accuracy"],
+                "test_precision": test_result["precision"],
+                "test_recall": test_result["recall"],
+                "test_f1": test_result["f1_score"],
+                "test_roc_auc": test_result["roc_auc"],
 
-        diagnostics_df.to_csv(
-            DIAGNOSTIC_REPORT_DIR / "health_risk_fit_diagnostics.csv",
-            index=False,
-        )
+                "f1_gap": train_result["f1_score"] - test_result["f1_score"],
+                "accuracy_gap": train_result["accuracy"] - test_result["accuracy"],
+            }
 
-        print_table(
-            "Health Risk Fit Diagnostics",
-            diagnostics_df,
-            max_rows=10,
-        )
+            row["diagnostic_score"] = self.balanced_score(
+                {
+                    "accuracy": row["test_accuracy"],
+                    "f1_score": row["test_f1"],
+                    "recall": row["test_recall"],
+                    "roc_auc": row["test_roc_auc"],
+                }
+            )
 
-        best_model_name = diagnostics_df.loc[0, "model_name"]
-        best_model = trained_models[best_model_name]
+            rows.append(row)
+            trained_models[model_name] = final_model
 
-        self.plot_health_risk_train_test_f1(diagnostics_df)
+            print(
+                f"{model_name} | "
+                f"Threshold: {best_threshold:.2f} | "
+                f"Test Accuracy: {row['test_accuracy']:.4f} | "
+                f"Test F1: {row['test_f1']:.4f} | "
+                f"F1 Gap: {row['f1_gap']:.4f}"
+            )
 
-        self.plot_learning_curve(
-            model=best_model,
-            model_name=best_model_name,
-            X=X,
-            y=y,
-        )
+        results_df = pd.DataFrame(rows)
+        results_df = results_df.sort_values("diagnostic_score", ascending=False)
 
-        self.plot_random_forest_validation_curve(
-            preprocessor=preprocessor,
-            X=X,
-            y=y,
-        )
+        self.train_test_df = results_df
 
-        self.plot_gradient_boosting_validation_curve(
-            preprocessor=preprocessor,
-            X=X,
-            y=y,
-        )
+        self.best_model_name = results_df.iloc[0]["model_name"]
+        self.best_threshold = float(results_df.iloc[0]["threshold"])
+        self.best_model = trained_models[self.best_model_name]
 
-        return diagnostics_df
+        output_path = DIAGNOSTIC_REPORT_DIR / "train_test_diagnostic_results.csv"
+        results_df.to_csv(output_path, index=False)
 
-    def plot_health_risk_train_test_f1(
-        self,
-        diagnostics_df: pd.DataFrame,
-    ) -> None:
+        print(f"\nSaved train/test diagnostics: {output_path}")
+
+        return results_df
+
+    # ------------------------------------------------------------------
+    # Bootstrap confidence intervals
+    # ------------------------------------------------------------------
+
+    def run_bootstrap_confidence_intervals(self, n_bootstrap: int = 500):
         """
-        Plot train vs test F1-score for health risk models.
-
-        This helps visually identify overfitting or underfitting.
+        Estimate confidence intervals for the best diagnostic model.
         """
 
-        x_positions = np.arange(len(diagnostics_df))
-        bar_width = 0.35
+        print("\nRunning bootstrap confidence intervals...")
+
+        y_prob = self.get_probability(self.best_model, self.X_test)
+        y_true = self.y_test.to_numpy()
+
+        rng = np.random.default_rng(self.random_state)
+
+        rows = []
+
+        for _ in range(n_bootstrap):
+            sample_idx = rng.choice(
+                np.arange(len(y_true)),
+                size=len(y_true),
+                replace=True,
+            )
+
+            sample_true = y_true[sample_idx]
+            sample_prob = y_prob[sample_idx]
+
+            if len(np.unique(sample_true)) < 2:
+                continue
+
+            result = self.evaluate_predictions(
+                sample_true,
+                sample_prob,
+                self.best_threshold,
+            )
+
+            rows.append(result)
+
+        bootstrap_df = pd.DataFrame(rows)
+        self.bootstrap_df = bootstrap_df
+
+        summary_rows = []
+
+        for metric in ["accuracy", "precision", "recall", "f1_score", "roc_auc"]:
+            summary_rows.append(
+                {
+                    "model_name": self.best_model_name,
+                    "metric": metric,
+                    "mean": bootstrap_df[metric].mean(),
+                    "lower_95": bootstrap_df[metric].quantile(0.025),
+                    "upper_95": bootstrap_df[metric].quantile(0.975),
+                }
+            )
+
+        summary_df = pd.DataFrame(summary_rows)
+
+        bootstrap_path = DIAGNOSTIC_REPORT_DIR / "bootstrap_metric_samples.csv"
+        summary_path = DIAGNOSTIC_REPORT_DIR / "bootstrap_confidence_intervals.csv"
+
+        bootstrap_df.to_csv(bootstrap_path, index=False)
+        summary_df.to_csv(summary_path, index=False)
+
+        print(f"Saved bootstrap samples: {bootstrap_path}")
+        print(f"Saved confidence intervals: {summary_path}")
+
+        return summary_df
+
+    # ------------------------------------------------------------------
+    # Plots
+    # ------------------------------------------------------------------
+
+    def plot_cross_validation_comparison(self):
+        """
+        Plot cross-validation comparison.
+        """
+
+        df = self.cv_results_df.copy().sort_values("diagnostic_score", ascending=False)
+
+        metrics = [
+            "accuracy_mean",
+            "precision_mean",
+            "recall_mean",
+            "f1_mean",
+            "roc_auc_mean",
+        ]
+
+        labels = [
+            "Accuracy",
+            "Precision",
+            "Recall",
+            "F1-Score",
+            "ROC-AUC",
+        ]
+
+        x = np.arange(len(df))
+        width = 0.15
+
+        plt.figure(figsize=(13, 6))
+
+        for i, metric in enumerate(metrics):
+            plt.bar(
+                x + i * width,
+                df[metric] * 100,
+                width,
+                label=labels[i],
+            )
+
+        plt.title("Cross-Validation Model Comparison", fontsize=16, fontweight="bold")
+        plt.ylabel("Score (%)", fontsize=12)
+        plt.xticks(
+            x + width * 2,
+            df["model_name"],
+            rotation=25,
+            ha="right",
+        )
+        plt.ylim(0, 105)
+        plt.legend()
+        plt.grid(axis="y", alpha=0.3)
+        plt.tight_layout()
+
+        output_path = DIAGNOSTIC_FIGURE_DIR / "cross_validation_model_comparison.png"
+        poster_path = DIAGNOSTIC_FIGURE_DIR / "poster_cross_validation_model_comparison.png"
+
+        plt.savefig(output_path, dpi=300, bbox_inches="tight")
+        plt.savefig(poster_path, dpi=300, bbox_inches="tight")
+        plt.close()
+
+        print(f"Saved: {output_path}")
+        print(f"Saved: {poster_path}")
+
+    def plot_train_test_f1_gap(self):
+        """
+        Plot train and test F1-score comparison.
+        """
+
+        df = self.train_test_df.copy().sort_values("diagnostic_score", ascending=False)
+
+        x = np.arange(len(df))
+        width = 0.35
 
         plt.figure(figsize=(10, 6))
 
-        plt.bar(
-            x_positions - bar_width / 2,
-            diagnostics_df["train_f1"],
-            width=bar_width,
+        train_bars = plt.bar(
+            x - width / 2,
+            df["train_f1"] * 100,
+            width,
             label="Train F1",
         )
 
-        plt.bar(
-            x_positions + bar_width / 2,
-            diagnostics_df["test_f1"],
-            width=bar_width,
+        test_bars = plt.bar(
+            x + width / 2,
+            df["test_f1"] * 100,
+            width,
             label="Test F1",
         )
 
-        plt.xticks(
-            x_positions,
-            diagnostics_df["model_name"],
-            rotation=25,
-            ha="right",
-        )
-
-        plt.title("Health Risk Model Fit: Train vs Test F1-Score")
-        plt.xlabel("Model")
-        plt.ylabel("F1-Score")
+        plt.title("Train vs Test F1-Score", fontsize=16, fontweight="bold")
+        plt.ylabel("F1-Score (%)", fontsize=12)
+        plt.xticks(x, df["model_name"], rotation=25, ha="right")
+        plt.ylim(0, 105)
         plt.legend()
+        plt.grid(axis="y", alpha=0.3)
+
+        for bars in [train_bars, test_bars]:
+            for bar in bars:
+                height = bar.get_height()
+                plt.text(
+                    bar.get_x() + bar.get_width() / 2,
+                    height + 1,
+                    f"{height:.1f}%",
+                    ha="center",
+                    va="bottom",
+                    fontsize=9,
+                    fontweight="bold",
+                )
+
         plt.tight_layout()
 
-        plt.savefig(
-            DIAGNOSTIC_FIGURE_DIR / "health_risk_train_test_f1_comparison.png",
-            dpi=300,
-        )
+        output_path = DIAGNOSTIC_FIGURE_DIR / "train_test_f1_comparison.png"
+        poster_path = DIAGNOSTIC_FIGURE_DIR / "poster_train_test_f1_comparison.png"
 
+        plt.savefig(output_path, dpi=300, bbox_inches="tight")
+        plt.savefig(poster_path, dpi=300, bbox_inches="tight")
         plt.close()
 
-    def plot_learning_curve(
-        self,
-        model: Pipeline,
-        model_name: str,
-        X: pd.DataFrame,
-        y: pd.Series,
-    ) -> None:
-        """
-        Plot learning curve for the best health risk model.
+        print(f"Saved: {output_path}")
+        print(f"Saved: {poster_path}")
 
-        Learning curve interpretation:
-        - High train score and low validation score means overfitting.
-        - Both low scores mean underfitting.
-        - Close train and validation scores with good performance means good fit.
+    def plot_learning_curve(self):
+        """
+        Plot learning curve for the diagnostic best model.
         """
 
-        print(f"Generating learning curve for best model: {model_name}")
+        print("\nCreating learning curve...")
 
-        X_curve, y_curve = sample_for_curve(
-            X=X,
-            y=y,
-            max_rows=8000,
-            random_state=self.random_state,
+        cv, cv_groups = self.get_cv_strategy()
+
+        train_sizes = np.linspace(0.2, 1.0, 5)
+
+        try:
+            if cv_groups is not None:
+                train_sizes_abs, train_scores, val_scores = learning_curve(
+                    self.best_model,
+                    self.X,
+                    self.y,
+                    cv=cv,
+                    groups=cv_groups,
+                    scoring="f1",
+                    train_sizes=train_sizes,
+                    n_jobs=1,
+                )
+            else:
+                train_sizes_abs, train_scores, val_scores = learning_curve(
+                    self.best_model,
+                    self.X,
+                    self.y,
+                    cv=cv,
+                    scoring="f1",
+                    train_sizes=train_sizes,
+                    n_jobs=1,
+                )
+
+        except Exception as error:
+            print(f"Learning curve failed with {self.cv_name}: {error}")
+            print("Using StratifiedKFold fallback.")
+
+            cv, _ = self.get_stratified_cv_strategy()
+
+            train_sizes_abs, train_scores, val_scores = learning_curve(
+                self.best_model,
+                self.X,
+                self.y,
+                cv=cv,
+                scoring="f1",
+                train_sizes=train_sizes,
+                n_jobs=1,
+            )
+
+        train_mean = np.nanmean(train_scores, axis=1)
+        train_std = np.nanstd(train_scores, axis=1)
+        val_mean = np.nanmean(val_scores, axis=1)
+        val_std = np.nanstd(val_scores, axis=1)
+
+        learning_df = pd.DataFrame(
+            {
+                "train_size": train_sizes_abs,
+                "train_f1_mean": train_mean,
+                "train_f1_std": train_std,
+                "validation_f1_mean": val_mean,
+                "validation_f1_std": val_std,
+            }
         )
 
-        train_sizes, train_scores, validation_scores = learning_curve(
-            estimator=model,
-            X=X_curve,
-            y=y_curve,
-            cv=5,
-            scoring="f1",
-            train_sizes=np.linspace(0.2, 1.0, 5),
-            n_jobs=-1,
-        )
+        learning_path = DIAGNOSTIC_REPORT_DIR / "learning_curve_results.csv"
+        learning_df.to_csv(learning_path, index=False)
 
-        train_mean = train_scores.mean(axis=1)
-        train_std = train_scores.std(axis=1)
-
-        validation_mean = validation_scores.mean(axis=1)
-        validation_std = validation_scores.std(axis=1)
-
-        plt.figure(figsize=(8, 6))
+        plt.figure(figsize=(9, 6))
 
         plt.plot(
-            train_sizes,
-            train_mean,
+            train_sizes_abs,
+            train_mean * 100,
             marker="o",
+            linewidth=2,
             label="Training F1",
         )
 
+        plt.fill_between(
+            train_sizes_abs,
+            (train_mean - train_std) * 100,
+            (train_mean + train_std) * 100,
+            alpha=0.2,
+        )
+
         plt.plot(
-            train_sizes,
-            validation_mean,
+            train_sizes_abs,
+            val_mean * 100,
             marker="o",
+            linewidth=2,
             label="Validation F1",
         )
 
         plt.fill_between(
-            train_sizes,
-            train_mean - train_std,
-            train_mean + train_std,
+            train_sizes_abs,
+            (val_mean - val_std) * 100,
+            (val_mean + val_std) * 100,
             alpha=0.2,
+        )
+
+        plt.title(
+            f"Learning Curve - {self.best_model_name}",
+            fontsize=16,
+            fontweight="bold",
+        )
+        plt.xlabel("Training Records", fontsize=12)
+        plt.ylabel("F1-Score (%)", fontsize=12)
+        plt.ylim(0, 105)
+        plt.legend()
+        plt.grid(alpha=0.3)
+        plt.tight_layout()
+
+        output_path = DIAGNOSTIC_FIGURE_DIR / "learning_curve_best_model.png"
+        poster_path = DIAGNOSTIC_FIGURE_DIR / "poster_learning_curve_best_model.png"
+
+        plt.savefig(output_path, dpi=300, bbox_inches="tight")
+        plt.savefig(poster_path, dpi=300, bbox_inches="tight")
+        plt.close()
+
+        print(f"Saved learning curve data: {learning_path}")
+        print(f"Saved: {output_path}")
+        print(f"Saved: {poster_path}")
+
+    def plot_validation_curve(self):
+        """
+        Plot validation curve for Logistic Regression C parameter.
+        """
+
+        print("\nCreating validation curve...")
+
+        model = self.models.get("Logistic Regression")
+
+        if model is None:
+            print("Logistic Regression model not available.")
+            return
+
+        param_range = np.array(
+            [
+                0.001,
+                0.005,
+                0.01,
+                0.05,
+                0.1,
+                0.3,
+                0.5,
+                1,
+                2,
+                5,
+                10,
+                20,
+            ]
+        )
+
+        cv, cv_groups = self.get_cv_strategy()
+
+        try:
+            if cv_groups is not None:
+                train_scores, val_scores = validation_curve(
+                    model,
+                    self.X,
+                    self.y,
+                    param_name="model__C",
+                    param_range=param_range,
+                    cv=cv,
+                    groups=cv_groups,
+                    scoring="f1",
+                    n_jobs=1,
+                )
+            else:
+                train_scores, val_scores = validation_curve(
+                    model,
+                    self.X,
+                    self.y,
+                    param_name="model__C",
+                    param_range=param_range,
+                    cv=cv,
+                    scoring="f1",
+                    n_jobs=1,
+                )
+
+        except Exception as error:
+            print(f"Validation curve failed with {self.cv_name}: {error}")
+            print("Using StratifiedKFold fallback.")
+
+            cv, _ = self.get_stratified_cv_strategy()
+
+            train_scores, val_scores = validation_curve(
+                model,
+                self.X,
+                self.y,
+                param_name="model__C",
+                param_range=param_range,
+                cv=cv,
+                scoring="f1",
+                n_jobs=1,
+            )
+
+        train_mean = np.nanmean(train_scores, axis=1)
+        train_std = np.nanstd(train_scores, axis=1)
+        val_mean = np.nanmean(val_scores, axis=1)
+        val_std = np.nanstd(val_scores, axis=1)
+
+        validation_df = pd.DataFrame(
+            {
+                "C": param_range,
+                "train_f1_mean": train_mean,
+                "train_f1_std": train_std,
+                "validation_f1_mean": val_mean,
+                "validation_f1_std": val_std,
+            }
+        )
+
+        validation_path = DIAGNOSTIC_REPORT_DIR / "validation_curve_logistic_regression_c.csv"
+        validation_df.to_csv(validation_path, index=False)
+
+        plt.figure(figsize=(9, 6))
+
+        plt.semilogx(
+            param_range,
+            train_mean * 100,
+            marker="o",
+            linewidth=2,
+            label="Training F1",
         )
 
         plt.fill_between(
-            train_sizes,
-            validation_mean - validation_std,
-            validation_mean + validation_std,
+            param_range,
+            (train_mean - train_std) * 100,
+            (train_mean + train_std) * 100,
             alpha=0.2,
         )
 
-        plt.title(f"Learning Curve - {model_name}")
-        plt.xlabel("Training Set Size")
-        plt.ylabel("F1-Score")
-        plt.legend()
-        plt.tight_layout()
-
-        plt.savefig(
-            DIAGNOSTIC_FIGURE_DIR / "health_risk_learning_curve_best_model.png",
-            dpi=300,
-        )
-
-        plt.close()
-
-        learning_curve_df = pd.DataFrame({
-            "train_size": train_sizes,
-            "train_f1_mean": train_mean.round(4),
-            "train_f1_std": train_std.round(4),
-            "validation_f1_mean": validation_mean.round(4),
-            "validation_f1_std": validation_std.round(4),
-        })
-
-        learning_curve_df.to_csv(
-            DIAGNOSTIC_REPORT_DIR / "health_risk_learning_curve_values.csv",
-            index=False,
-        )
-
-    def plot_random_forest_validation_curve(
-        self,
-        preprocessor,
-        X: pd.DataFrame,
-        y: pd.Series,
-    ) -> None:
-        """
-        Plot validation curve for Random Forest max_depth.
-
-        This checks whether tree depth causes underfitting or overfitting.
-        """
-
-        print("Generating validation curve for Random Forest max_depth...")
-
-        X_curve, y_curve = sample_for_curve(
-            X=X,
-            y=y,
-            max_rows=8000,
-            random_state=self.random_state,
-        )
-
-        model = Pipeline(
-            steps=[
-                ("preprocessor", preprocessor),
-                (
-                    "classifier",
-                    RandomForestClassifier(
-                        n_estimators=150,
-                        class_weight="balanced",
-                        random_state=self.random_state,
-                        n_jobs=-1,
-                    ),
-                ),
-            ]
-        )
-
-        param_range = [3, 5, 8, 12, 16, 20]
-
-        train_scores, validation_scores = validation_curve(
-            estimator=model,
-            X=X_curve,
-            y=y_curve,
-            param_name="classifier__max_depth",
-            param_range=param_range,
-            cv=5,
-            scoring="f1",
-            n_jobs=-1,
-        )
-
-        train_mean = train_scores.mean(axis=1)
-        validation_mean = validation_scores.mean(axis=1)
-
-        plt.figure(figsize=(8, 6))
-
-        plt.plot(
+        plt.semilogx(
             param_range,
-            train_mean,
+            val_mean * 100,
             marker="o",
-            label="Training F1",
-        )
-
-        plt.plot(
-            param_range,
-            validation_mean,
-            marker="o",
+            linewidth=2,
             label="Validation F1",
         )
 
-        plt.title("Validation Curve - Random Forest max_depth")
-        plt.xlabel("max_depth")
-        plt.ylabel("F1-Score")
+        plt.fill_between(
+            param_range,
+            (val_mean - val_std) * 100,
+            (val_mean + val_std) * 100,
+            alpha=0.2,
+        )
+
+        plt.title(
+            "Validation Curve - Logistic Regression C",
+            fontsize=16,
+            fontweight="bold",
+        )
+        plt.xlabel("C Value", fontsize=12)
+        plt.ylabel("F1-Score (%)", fontsize=12)
+        plt.ylim(0, 105)
         plt.legend()
+        plt.grid(alpha=0.3)
         plt.tight_layout()
 
-        plt.savefig(
-            DIAGNOSTIC_FIGURE_DIR / "health_risk_validation_curve_random_forest_depth.png",
-            dpi=300,
-        )
+        output_path = DIAGNOSTIC_FIGURE_DIR / "validation_curve_logistic_regression_c.png"
+        poster_path = DIAGNOSTIC_FIGURE_DIR / "poster_validation_curve_logistic_regression_c.png"
 
+        plt.savefig(output_path, dpi=300, bbox_inches="tight")
+        plt.savefig(poster_path, dpi=300, bbox_inches="tight")
         plt.close()
 
-        validation_df = pd.DataFrame({
-            "max_depth": param_range,
-            "train_f1_mean": train_mean.round(4),
-            "validation_f1_mean": validation_mean.round(4),
-        })
+        print(f"Saved validation curve data: {validation_path}")
+        print(f"Saved: {output_path}")
+        print(f"Saved: {poster_path}")
 
-        validation_df.to_csv(
-            DIAGNOSTIC_REPORT_DIR / "health_risk_validation_curve_random_forest_depth.csv",
-            index=False,
-        )
-
-    def plot_gradient_boosting_validation_curve(
-        self,
-        preprocessor,
-        X: pd.DataFrame,
-        y: pd.Series,
-    ) -> None:
+    def plot_calibration_curve(self):
         """
-        Plot validation curve for Gradient Boosting learning_rate.
-
-        This checks whether the boosting model is learning too slowly,
-        too aggressively, or with an appropriate learning rate.
+        Plot calibration curve for the diagnostic best model.
         """
 
-        print("Generating validation curve for Gradient Boosting learning_rate...")
+        print("\nCreating calibration curve...")
 
-        X_curve, y_curve = sample_for_curve(
-            X=X,
-            y=y,
-            max_rows=8000,
-            random_state=self.random_state,
+        y_prob = self.get_probability(self.best_model, self.X_test)
+
+        prob_true, prob_pred = calibration_curve(
+            self.y_test,
+            y_prob,
+            n_bins=10,
+            strategy="quantile",
         )
 
-        model = Pipeline(
-            steps=[
-                ("preprocessor", preprocessor),
-                (
-                    "classifier",
-                    GradientBoostingClassifier(
-                        n_estimators=150,
-                        max_depth=3,
-                        random_state=self.random_state,
-                    ),
-                ),
+        calibration_df = pd.DataFrame(
+            {
+                "mean_predicted_probability": prob_pred,
+                "observed_high_risk_rate": prob_true,
+            }
+        )
+
+        calibration_path = DIAGNOSTIC_REPORT_DIR / "calibration_curve_results.csv"
+        calibration_df.to_csv(calibration_path, index=False)
+
+        plt.figure(figsize=(7, 6))
+
+        plt.plot(
+            prob_pred,
+            prob_true,
+            marker="o",
+            linewidth=2,
+            label=self.best_model_name,
+        )
+
+        plt.plot(
+            [0, 1],
+            [0, 1],
+            linestyle="--",
+            linewidth=1,
+            label="Perfect calibration",
+        )
+
+        plt.title(
+            f"Calibration Curve - {self.best_model_name}",
+            fontsize=16,
+            fontweight="bold",
+        )
+        plt.xlabel("Mean Predicted Probability", fontsize=12)
+        plt.ylabel("Observed High-Risk Rate", fontsize=12)
+        plt.legend()
+        plt.grid(alpha=0.3)
+        plt.tight_layout()
+
+        output_path = DIAGNOSTIC_FIGURE_DIR / "calibration_curve_best_model.png"
+        poster_path = DIAGNOSTIC_FIGURE_DIR / "poster_calibration_curve_best_model.png"
+
+        plt.savefig(output_path, dpi=300, bbox_inches="tight")
+        plt.savefig(poster_path, dpi=300, bbox_inches="tight")
+        plt.close()
+
+        print(f"Saved calibration data: {calibration_path}")
+        print(f"Saved: {output_path}")
+        print(f"Saved: {poster_path}")
+
+    def plot_roc_curve_best_model(self):
+        """
+        Plot ROC curve for the diagnostic best model.
+        """
+
+        y_prob = self.get_probability(self.best_model, self.X_test)
+
+        fpr, tpr, thresholds = roc_curve(self.y_test, y_prob)
+        auc_value = roc_auc_score(self.y_test, y_prob)
+
+        roc_df = pd.DataFrame(
+            {
+                "false_positive_rate": fpr,
+                "true_positive_rate": tpr,
+                "threshold": thresholds,
+            }
+        )
+
+        roc_path = DIAGNOSTIC_REPORT_DIR / "roc_curve_best_model.csv"
+        roc_df.to_csv(roc_path, index=False)
+
+        plt.figure(figsize=(7, 6))
+
+        plt.plot(
+            fpr,
+            tpr,
+            linewidth=2,
+            label=f"{self.best_model_name} (AUC={auc_value:.3f})",
+        )
+
+        plt.plot([0, 1], [0, 1], linestyle="--", linewidth=1)
+
+        plt.title(
+            f"ROC Curve - {self.best_model_name}",
+            fontsize=16,
+            fontweight="bold",
+        )
+        plt.xlabel("False Positive Rate", fontsize=12)
+        plt.ylabel("True Positive Rate", fontsize=12)
+        plt.legend()
+        plt.grid(alpha=0.3)
+        plt.tight_layout()
+
+        output_path = DIAGNOSTIC_FIGURE_DIR / "roc_curve_best_model.png"
+        poster_path = DIAGNOSTIC_FIGURE_DIR / "poster_roc_curve_best_model.png"
+
+        plt.savefig(output_path, dpi=300, bbox_inches="tight")
+        plt.savefig(poster_path, dpi=300, bbox_inches="tight")
+        plt.close()
+
+        print(f"Saved ROC data: {roc_path}")
+        print(f"Saved: {output_path}")
+        print(f"Saved: {poster_path}")
+
+    def plot_confusion_matrix_best_model(self):
+        """
+        Plot confusion matrix for the diagnostic best model.
+        """
+
+        y_prob = self.get_probability(self.best_model, self.X_test)
+        y_pred = (y_prob >= self.best_threshold).astype(int)
+
+        matrix = confusion_matrix(self.y_test, y_pred, labels=[0, 1])
+
+        total = matrix.sum()
+        correct = matrix[0, 0] + matrix[1, 1]
+        wrong = matrix[0, 1] + matrix[1, 0]
+        accuracy = correct / total
+        percentages = matrix / total * 100
+
+        labels = ["Not High Risk", "High Risk"]
+
+        fig, ax = plt.subplots(figsize=(8, 6.5))
+        image = ax.imshow(matrix, cmap="viridis")
+
+        ax.set_title(
+            f"Confusion Matrix - {self.best_model_name}\n"
+            f"Accuracy: {accuracy * 100:.2f}% | Errors: {wrong:,} / {total:,}",
+            fontsize=16,
+            fontweight="bold",
+            pad=18,
+        )
+
+        ax.set_xlabel("Predicted Label", fontsize=13, fontweight="bold", labelpad=10)
+        ax.set_ylabel("Actual Label", fontsize=13, fontweight="bold", labelpad=10)
+
+        ax.set_xticks([0, 1])
+        ax.set_yticks([0, 1])
+
+        ax.set_xticklabels(labels, fontsize=12, fontweight="bold")
+        ax.set_yticklabels(labels, fontsize=12, fontweight="bold")
+
+        threshold_value = matrix.max() / 2
+
+        for row in range(matrix.shape[0]):
+            for col in range(matrix.shape[1]):
+                cell_value = matrix[row, col]
+                cell_percent = percentages[row, col]
+
+                text_color = "black" if cell_value > threshold_value else "white"
+
+                ax.text(
+                    col,
+                    row,
+                    f"{cell_value:,}\n({cell_percent:.2f}%)",
+                    ha="center",
+                    va="center",
+                    color=text_color,
+                    fontsize=15,
+                    fontweight="bold",
+                )
+
+        cbar = fig.colorbar(image, ax=ax, fraction=0.046, pad=0.04)
+        cbar.ax.tick_params(labelsize=11)
+
+        plt.tight_layout()
+
+        output_path = DIAGNOSTIC_FIGURE_DIR / "confusion_matrix_best_model.png"
+        poster_path = DIAGNOSTIC_FIGURE_DIR / "poster_confusion_matrix_best_model.png"
+
+        plt.savefig(output_path, dpi=300, bbox_inches="tight")
+        plt.savefig(poster_path, dpi=300, bbox_inches="tight")
+        plt.close()
+
+        print(f"Saved: {output_path}")
+        print(f"Saved: {poster_path}")
+
+        report = classification_report(
+            self.y_test,
+            y_pred,
+            target_names=["Not High Risk", "High Risk"],
+            output_dict=True,
+            zero_division=0,
+        )
+
+        report_df = pd.DataFrame(report).transpose()
+        report_path = DIAGNOSTIC_REPORT_DIR / "classification_report_best_model.csv"
+        report_df.to_csv(report_path)
+
+        print(f"Saved classification report: {report_path}")
+
+    def plot_feature_importance_best_model(self):
+        """
+        Plot feature importance for the diagnostic best model.
+        """
+
+        estimator = self.best_model.named_steps["model"]
+
+        if not hasattr(estimator, "feature_importances_") and not hasattr(estimator, "coef_"):
+            print("Feature importance is not available for this model.")
+            return
+
+        preprocessor = self.best_model.named_steps["preprocessor"]
+
+        try:
+            feature_names = preprocessor.get_feature_names_out()
+            feature_names = [
+                name.replace("num__", "").replace("cat__", "")
+                for name in feature_names
             ]
+        except Exception:
+            feature_names = self.builder.feature_columns
+
+        if hasattr(estimator, "feature_importances_"):
+            importance_values = estimator.feature_importances_
+            importance_label = "Feature Importance"
+        else:
+            coef_values = estimator.coef_
+
+            if coef_values.ndim > 1:
+                coef_values = coef_values[0]
+
+            importance_values = np.abs(coef_values)
+            importance_label = "Absolute Coefficient Importance"
+
+        length = min(len(feature_names), len(importance_values))
+
+        importance_df = pd.DataFrame(
+            {
+                "feature": feature_names[:length],
+                "importance": importance_values[:length],
+            }
+        ).sort_values("importance", ascending=False)
+
+        importance_path = DIAGNOSTIC_REPORT_DIR / "feature_importance_best_model.csv"
+        importance_df.to_csv(importance_path, index=False)
+
+        top_features = importance_df.head(15).sort_values("importance", ascending=True)
+
+        plt.figure(figsize=(10, 8))
+        bars = plt.barh(top_features["feature"], top_features["importance"])
+
+        plt.title(
+            f"Top Health Risk Predictors - {self.best_model_name}",
+            fontsize=15,
+            fontweight="bold",
         )
+        plt.xlabel(importance_label, fontsize=12)
+        plt.ylabel("Feature", fontsize=12)
+        plt.grid(axis="x", alpha=0.3)
 
-        param_range = [0.01, 0.03, 0.05, 0.1, 0.2]
-
-        train_scores, validation_scores = validation_curve(
-            estimator=model,
-            X=X_curve,
-            y=y_curve,
-            param_name="classifier__learning_rate",
-            param_range=param_range,
-            cv=5,
-            scoring="f1",
-            n_jobs=-1,
-        )
-
-        train_mean = train_scores.mean(axis=1)
-        validation_mean = validation_scores.mean(axis=1)
-
-        plt.figure(figsize=(8, 6))
-
-        plt.plot(
-            param_range,
-            train_mean,
-            marker="o",
-            label="Training F1",
-        )
-
-        plt.plot(
-            param_range,
-            validation_mean,
-            marker="o",
-            label="Validation F1",
-        )
-
-        plt.title("Validation Curve - Gradient Boosting learning_rate")
-        plt.xlabel("learning_rate")
-        plt.ylabel("F1-Score")
-        plt.legend()
-        plt.tight_layout()
-
-        plt.savefig(
-            DIAGNOSTIC_FIGURE_DIR / "health_risk_validation_curve_gradient_boosting_learning_rate.png",
-            dpi=300,
-        )
-
-        plt.close()
-
-        validation_df = pd.DataFrame({
-            "learning_rate": param_range,
-            "train_f1_mean": train_mean.round(4),
-            "validation_f1_mean": validation_mean.round(4),
-        })
-
-        validation_df.to_csv(
-            DIAGNOSTIC_REPORT_DIR / "health_risk_validation_curve_gradient_boosting_learning_rate.csv",
-            index=False,
-        )
-
-    # --------------------------------------------------------
-    # MULTI-OUTPUT MODEL DIAGNOSTICS
-    # --------------------------------------------------------
-
-    def run_multi_output_diagnostics(self) -> pd.DataFrame:
-        """
-        Run diagnostics for multi-output health outcome models.
-
-        Targets:
-        - headache
-        - fatigue
-        - mild_illness
-        """
-
-        print_section("Multi-Output Model Diagnostics")
-
-        builder = MultiOutputHealthModelBuilder(
-            random_state=self.random_state,
-            test_size=self.test_size,
-        )
-
-        df = builder.load_dataset_from_mysql()
-
-        X, y, numeric_features, categorical_features, _ = builder.prepare_model_data(df)
-
-        X_train, X_test, y_train, y_test = train_test_split(
-            X,
-            y,
-            test_size=self.test_size,
-            random_state=self.random_state,
-        )
-
-        preprocessor = builder.build_preprocessor(
-            numeric_features=numeric_features,
-            categorical_features=categorical_features,
-        )
-
-        models = builder.build_models(preprocessor)
-
-        overall_results = []
-        target_results = []
-
-        for model_name, model in models.items():
-            print(f"Running diagnostics for: {model_name}")
-
-            model.fit(X_train, y_train)
-
-            overall_metrics, target_metrics = builder.evaluate_multi_output_model(
-                model=model,
-                model_name=model_name,
-                X_train=X_train,
-                X_test=X_test,
-                y_train=y_train,
-                y_test=y_test,
+        for bar in bars:
+            width = bar.get_width()
+            plt.text(
+                width,
+                bar.get_y() + bar.get_height() / 2,
+                f" {width:.3f}",
+                va="center",
+                fontsize=9,
             )
 
-            # Reclassify fit status using same project-wide rule.
-            overall_metrics["fit_status"] = classify_fit_status(
-                train_f1=overall_metrics["train_mean_f1"],
-                test_f1=overall_metrics["test_mean_f1"],
-            )
-
-            overall_results.append(overall_metrics)
-            target_results.append(target_metrics)
-
-        overall_diagnostics = pd.DataFrame(overall_results)
-
-        overall_diagnostics = (
-            overall_diagnostics
-            .sort_values("test_mean_f1", ascending=False)
-            .reset_index(drop=True)
-        )
-
-        target_diagnostics = pd.concat(target_results, ignore_index=True)
-
-        overall_diagnostics.to_csv(
-            DIAGNOSTIC_REPORT_DIR / "multi_output_fit_diagnostics.csv",
-            index=False,
-        )
-
-        target_diagnostics.to_csv(
-            DIAGNOSTIC_REPORT_DIR / "multi_output_target_fit_metrics.csv",
-            index=False,
-        )
-
-        print_table(
-            "Multi-Output Fit Diagnostics",
-            overall_diagnostics,
-            max_rows=10,
-        )
-
-        print_table(
-            "Multi-Output Target Metrics",
-            target_diagnostics,
-            max_rows=20,
-        )
-
-        self.plot_multi_output_train_test_f1(overall_diagnostics)
-
-        return overall_diagnostics
-
-    def plot_multi_output_train_test_f1(
-        self,
-        diagnostics_df: pd.DataFrame,
-    ) -> None:
-        """
-        Plot train vs test mean F1-score for multi-output models.
-        """
-
-        x_positions = np.arange(len(diagnostics_df))
-        bar_width = 0.35
-
-        plt.figure(figsize=(10, 6))
-
-        plt.bar(
-            x_positions - bar_width / 2,
-            diagnostics_df["train_mean_f1"],
-            width=bar_width,
-            label="Train Mean F1",
-        )
-
-        plt.bar(
-            x_positions + bar_width / 2,
-            diagnostics_df["test_mean_f1"],
-            width=bar_width,
-            label="Test Mean F1",
-        )
-
-        plt.xticks(
-            x_positions,
-            diagnostics_df["model_name"],
-            rotation=25,
-            ha="right",
-        )
-
-        plt.title("Multi-Output Model Fit: Train vs Test Mean F1")
-        plt.xlabel("Model")
-        plt.ylabel("Mean F1-Score")
-        plt.legend()
         plt.tight_layout()
 
-        plt.savefig(
-            DIAGNOSTIC_FIGURE_DIR / "multi_output_train_test_mean_f1_comparison.png",
-            dpi=300,
-        )
+        output_path = DIAGNOSTIC_FIGURE_DIR / "feature_importance_best_model.png"
+        poster_path = DIAGNOSTIC_FIGURE_DIR / "poster_feature_importance_best_model.png"
 
+        plt.savefig(output_path, dpi=300, bbox_inches="tight")
+        plt.savefig(poster_path, dpi=300, bbox_inches="tight")
         plt.close()
 
-    # --------------------------------------------------------
-    # SUMMARY
-    # --------------------------------------------------------
+        print(f"Saved feature importance data: {importance_path}")
+        print(f"Saved: {output_path}")
+        print(f"Saved: {poster_path}")
 
-    def save_diagnostics_summary(
-        self,
-        health_diagnostics: pd.DataFrame,
-        multi_output_diagnostics: pd.DataFrame,
-    ) -> None:
-        """
-        Save model diagnostics summary as a Markdown file.
+    # ------------------------------------------------------------------
+    # Save outputs
+    # ------------------------------------------------------------------
 
-        This can be copied directly into the final report.
+    def save_best_model(self):
         """
+        Save diagnostic best model.
+        """
+
+        model_path = MODEL_OUTPUT_DIR / "diagnostic_best_health_risk_model.joblib"
+
+        joblib.dump(
+            {
+                "model": self.best_model,
+                "threshold": self.best_threshold,
+                "model_name": self.best_model_name,
+                "feature_columns": self.builder.feature_columns,
+                "target_type": "current_health_risk",
+                "diagnostic_method": "cross_validation_and_train_test_gap",
+            },
+            model_path,
+        )
+
+        print(f"Saved diagnostic best model: {model_path}")
+
+    def create_summary_report(self, bootstrap_ci_df: pd.DataFrame):
+        """
+        Create markdown diagnostic summary.
+        """
+
+        cv_best = self.cv_results_df.iloc[0]
+        test_best = self.train_test_df.iloc[0]
+
+        ci_lines = []
+
+        for _, row in bootstrap_ci_df.iterrows():
+            ci_lines.append(
+                f"| {row['metric']} | "
+                f"{row['mean'] * 100:.2f}% | "
+                f"{row['lower_95'] * 100:.2f}% | "
+                f"{row['upper_95'] * 100:.2f}% |"
+            )
+
+        ci_table = "\n".join(ci_lines)
+
+        summary = f"""
+# Health Risk Model Diagnostics Summary
+
+## Purpose
+
+This diagnostic analysis evaluates whether the health-risk classification model is stable and generalizes beyond one train/test split.
+
+## Cross-Validation Method
+
+Cross-validation method used: **{self.cv_name}**
+
+## Best Cross-Validation Model
+
+Best model by cross-validation: **{cv_best["model_name"]}**
+
+| Metric | Mean | Std |
+|---|---:|---:|
+| Accuracy | {cv_best["accuracy_mean"] * 100:.2f}% | {cv_best["accuracy_std"] * 100:.2f}% |
+| Precision | {cv_best["precision_mean"] * 100:.2f}% | {cv_best["precision_std"] * 100:.2f}% |
+| Recall | {cv_best["recall_mean"] * 100:.2f}% | {cv_best["recall_std"] * 100:.2f}% |
+| F1-Score | {cv_best["f1_mean"] * 100:.2f}% | {cv_best["f1_std"] * 100:.2f}% |
+| ROC-AUC | {cv_best["roc_auc_mean"] * 100:.2f}% | {cv_best["roc_auc_std"] * 100:.2f}% |
+
+## Best Train/Test Diagnostic Model
+
+Best diagnostic model: **{test_best["model_name"]}**
+
+| Metric | Score |
+|---|---:|
+| Threshold | {test_best["threshold"]:.2f} |
+| Accuracy | {test_best["test_accuracy"] * 100:.2f}% |
+| Precision | {test_best["test_precision"] * 100:.2f}% |
+| Recall | {test_best["test_recall"] * 100:.2f}% |
+| F1-Score | {test_best["test_f1"] * 100:.2f}% |
+| ROC-AUC | {test_best["test_roc_auc"] * 100:.2f}% |
+| Train-Test F1 Gap | {test_best["f1_gap"] * 100:.2f}% |
+
+## Bootstrap 95% Confidence Intervals
+
+| Metric | Mean | Lower 95% | Upper 95% |
+|---|---:|---:|---:|
+{ci_table}
+
+## Interpretation
+
+Hyperparameter tuning produced only marginal improvement, so diagnostics were used to confirm model stability. The results help show whether the model is reliable, whether overfitting is present, and whether the selected model generalizes beyond a single split.
+
+## Diagnostic Outputs
+
+- Cross-validation comparison
+- Train vs test F1 comparison
+- Bootstrap confidence intervals
+- Learning curve
+- Validation curve
+- Calibration curve
+- ROC curve
+- Confusion matrix
+- Feature importance
+"""
 
         summary_path = DIAGNOSTIC_REPORT_DIR / "model_diagnostics_summary.md"
+        summary_path.write_text(summary, encoding="utf-8")
 
-        best_health_model = (
-            health_diagnostics.iloc[0]["model_name"]
-            if not health_diagnostics.empty
-            else "Not available"
-        )
+        print(f"Saved diagnostics summary: {summary_path}")
 
-        best_multi_output_model = (
-            multi_output_diagnostics.iloc[0]["model_name"]
-            if not multi_output_diagnostics.empty
-            else "Not available"
-        )
-
-        with open(summary_path, "w", encoding="utf-8") as file:
-            file.write("# Model Diagnostics and Fit Evaluation Summary\n\n")
-
-            file.write("## Purpose\n\n")
-            file.write(
-                "Model diagnostics were conducted to evaluate whether the trained "
-                "models were overfitting, underfitting, or generalizing well. "
-                "This step supports the capstone requirement for diagnostics, "
-                "model evaluation, and robustness assessment.\n\n"
-            )
-
-            file.write("## Methods Used\n\n")
-            file.write("- Train vs test F1-score comparison\n")
-            file.write("- Train/test performance gap analysis\n")
-            file.write("- Five-fold cross-validation for health risk models\n")
-            file.write("- Learning curve for the best health risk model\n")
-            file.write("- Validation curve for Random Forest max_depth\n")
-            file.write("- Validation curve for Gradient Boosting learning_rate\n")
-            file.write("- Multi-output train vs test mean F1 comparison\n\n")
-
-            file.write("## Health Risk Model Diagnostics\n\n")
-            file.write(dataframe_to_markdown(health_diagnostics))
-
-            file.write("\n## Multi-Output Model Diagnostics\n\n")
-            file.write(dataframe_to_markdown(multi_output_diagnostics))
-
-            file.write("\n## Best Models\n\n")
-            file.write(f"- Best health risk model: {best_health_model}\n")
-            file.write(f"- Best multi-output model: {best_multi_output_model}\n\n")
-
-            file.write("## Interpretation\n\n")
-            file.write(
-                "Models with a large gap between training and testing F1-score "
-                "may indicate overfitting. Models with low training and testing "
-                "scores may indicate underfitting. Cross-validation results help "
-                "assess whether model performance is stable across different folds. "
-                "Learning curves and validation curves provide additional evidence "
-                "about whether model complexity is appropriate.\n\n"
-            )
-
-            file.write("## Recommendation\n\n")
-            file.write(
-                "The final model should be selected not only by the highest test "
-                "F1-score, but also by acceptable train/test gap, stable cross-validation "
-                "performance, and clear interpretability for the capstone report and "
-                "Power BI dashboard.\n"
-            )
-
-        print(f"Diagnostics summary saved to: {summary_path}")
-
-    # --------------------------------------------------------
-    # MAIN RUNNER
-    # --------------------------------------------------------
-
-    def run(self) -> None:
+    def print_final_summary(self):
         """
-        Run all model diagnostics.
+        Print final diagnostics summary.
         """
 
-        print_section("Starting Model Diagnostics and Fit Evaluation")
+        test_best = self.train_test_df.iloc[0]
+        cv_best = self.cv_results_df.iloc[0]
 
-        health_diagnostics = self.run_health_risk_diagnostics()
+        print("\n" + "=" * 80)
+        print("MODEL DIAGNOSTICS FINAL SUMMARY")
+        print("=" * 80)
 
-        multi_output_diagnostics = self.run_multi_output_diagnostics()
+        print("\nCross-Validation Best Model:")
+        print(f"Model    : {cv_best['model_name']}")
+        print(f"Method   : {cv_best['cv_method']}")
+        print(f"Accuracy : {cv_best['accuracy_mean'] * 100:.2f}% ± {cv_best['accuracy_std'] * 100:.2f}%")
+        print(f"F1-Score : {cv_best['f1_mean'] * 100:.2f}% ± {cv_best['f1_std'] * 100:.2f}%")
+        print(f"ROC-AUC  : {cv_best['roc_auc_mean'] * 100:.2f}% ± {cv_best['roc_auc_std'] * 100:.2f}%")
 
-        self.save_diagnostics_summary(
-            health_diagnostics=health_diagnostics,
-            multi_output_diagnostics=multi_output_diagnostics,
+        print("\nTrain/Test Best Model:")
+        print(f"Model     : {test_best['model_name']}")
+        print(f"Threshold : {test_best['threshold']:.2f}")
+        print(f"Accuracy  : {test_best['test_accuracy'] * 100:.2f}%")
+        print(f"Precision : {test_best['test_precision'] * 100:.2f}%")
+        print(f"Recall    : {test_best['test_recall'] * 100:.2f}%")
+        print(f"F1-Score  : {test_best['test_f1'] * 100:.2f}%")
+        print(f"ROC-AUC   : {test_best['test_roc_auc'] * 100:.2f}%")
+        print(f"F1 Gap    : {test_best['f1_gap'] * 100:.2f}%")
+
+        print("\nFull Train/Test Diagnostic Comparison:")
+        print(
+            self.train_test_df[
+                [
+                    "model_name",
+                    "threshold",
+                    "test_accuracy",
+                    "test_precision",
+                    "test_recall",
+                    "test_f1",
+                    "test_roc_auc",
+                    "f1_gap",
+                ]
+            ].to_string(index=False)
         )
 
-        print_section("Model Diagnostics Completed Successfully")
-        print(f"Diagnostic reports saved to: {DIAGNOSTIC_REPORT_DIR}")
-        print(f"Diagnostic figures saved to: {DIAGNOSTIC_FIGURE_DIR}")
+        print("=" * 80 + "\n")
 
+    # ------------------------------------------------------------------
+    # Main workflow
+    # ------------------------------------------------------------------
 
-# ============================================================
-# MAIN ENTRY POINT
-# ============================================================
+    def run(self):
+        """
+        Run full diagnostics workflow.
+        """
 
-def main() -> None:
-    """
-    Direct execution entry point.
+        print("\nStarting Health Risk Model Diagnostics...\n")
 
-    Run:
-        python -m src.models.model_diagnostics
-    """
+        self.prepare_dataset()
 
-    runner = ModelDiagnosticsRunner()
-    runner.run()
+        self.run_cross_validation()
+        self.run_train_test_diagnostics()
+
+        bootstrap_ci_df = self.run_bootstrap_confidence_intervals(n_bootstrap=500)
+
+        self.plot_cross_validation_comparison()
+        self.plot_train_test_f1_gap()
+        self.plot_learning_curve()
+        self.plot_validation_curve()
+        self.plot_calibration_curve()
+        self.plot_roc_curve_best_model()
+        self.plot_confusion_matrix_best_model()
+        self.plot_feature_importance_best_model()
+
+        self.save_best_model()
+        self.create_summary_report(bootstrap_ci_df)
+        self.print_final_summary()
+
+        print("Health risk model diagnostics completed successfully.")
 
 
 if __name__ == "__main__":
-    main()
+    diagnostics = HealthRiskModelDiagnostics()
+    diagnostics.run()
