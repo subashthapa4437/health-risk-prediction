@@ -75,6 +75,12 @@ COMMANDS = {
         "src.models.health_risk_model",
     ],
 
+    "Run Health Risk Model Tuning": [
+        sys.executable,
+        "-m",
+        "src.models.health_risk_tuning",
+    ],
+
     "Run Multi-Output Model": [
         sys.executable,
         "-m",
@@ -128,6 +134,7 @@ FULL_PIPELINE = [
     "Run EDA",
     "Run Statistical Analysis",
     "Run Health Risk Model",
+    "Run Health Risk Model Tuning",
     "Run Multi-Output Model",
     "Run Model Diagnostics",
     "Run Time-Series Analysis",

@@ -1,46 +1,62 @@
-# Model Diagnostics and Fit Evaluation Summary
+
+# Health Risk Model Diagnostics Summary
 
 ## Purpose
 
-Model diagnostics were conducted to evaluate whether the trained models were overfitting, underfitting, or generalizing well. This step supports the capstone requirement for diagnostics, model evaluation, and robustness assessment.
+This diagnostic analysis evaluates whether the health-risk classification model is stable and generalizes beyond one train/test split.
 
-## Methods Used
+## Cross-Validation Method
 
-- Train vs test F1-score comparison
-- Train/test performance gap analysis
-- Five-fold cross-validation for health risk models
-- Learning curve for the best health risk model
-- Validation curve for Random Forest max_depth
-- Validation curve for Gradient Boosting learning_rate
-- Multi-output train vs test mean F1 comparison
+Cross-validation method used: **GroupKFold**
 
-## Health Risk Model Diagnostics
+## Best Cross-Validation Model
 
-| model_name | train_f1 | test_accuracy | test_precision | test_recall | test_f1 | roc_auc | train_test_f1_gap | cv_f1_mean | cv_f1_std | fit_status |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Random Forest | 0.9944 | 0.994 | 0.9785 | 0.993 | 0.9857 | 0.9998 | 0.0087 | 0.8952 | 0.0657 | Potentially unstable across validation folds |
-| Gradient Boosting | 0.9802 | 0.9919 | 0.9909 | 0.9702 | 0.9804 | 0.9995 | -0.0002 | 0.9244 | 0.0294 | Acceptable fit |
-| Logistic Regression | 0.9825 | 0.9896 | 0.9535 | 0.999 | 0.9757 | 0.9999 | 0.0068 | 0.9695 | 0.0135 | Acceptable fit |
-| Decision Tree | 0.9568 | 0.9755 | 0.9073 | 0.9831 | 0.9437 | 0.9913 | 0.013 | 0.8306 | 0.0549 | Potentially unstable across validation folds |
+Best model by cross-validation: **Logistic Regression**
 
-## Multi-Output Model Diagnostics
+| Metric | Mean | Std |
+|---|---:|---:|
+| Accuracy | 81.61% | 3.49% |
+| Precision | 54.66% | 9.75% |
+| Recall | 79.11% | 5.41% |
+| F1-Score | 63.88% | 6.74% |
+| ROC-AUC | 86.71% | 0.27% |
 
-| model_name | subset_accuracy | hamming_loss | train_mean_f1 | test_mean_f1 | train_test_f1_gap | fit_status |
-| --- | --- | --- | --- | --- | --- | --- |
-| Decision Tree | 1.0 | 0.0 | 1.0 | 1.0 | 0.0 | Acceptable fit |
-| Random Forest | 1.0 | 0.0 | 1.0 | 1.0 | 0.0 | Acceptable fit |
-| Gradient Boosting | 1.0 | 0.0 | 1.0 | 1.0 | 0.0 | Acceptable fit |
-| Logistic Regression | 0.7451 | 0.0983 | 0.8093 | 0.7958 | 0.0136 | Acceptable fit |
+## Best Train/Test Diagnostic Model
 
-## Best Models
+Best diagnostic model: **Logistic Regression**
 
-- Best health risk model: Random Forest
-- Best multi-output model: Decision Tree
+| Metric | Score |
+|---|---:|
+| Threshold | 0.60 |
+| Accuracy | 85.33% |
+| Precision | 61.52% |
+| Recall | 76.15% |
+| F1-Score | 68.06% |
+| ROC-AUC | 88.45% |
+| Train-Test F1 Gap | -1.16% |
+
+## Bootstrap 95% Confidence Intervals
+
+| Metric | Mean | Lower 95% | Upper 95% |
+|---|---:|---:|---:|
+| accuracy | 85.34% | 84.40% | 86.20% |
+| precision | 61.56% | 59.26% | 63.62% |
+| recall | 76.13% | 73.76% | 78.29% |
+| f1_score | 68.07% | 66.08% | 69.83% |
+| roc_auc | 88.46% | 87.40% | 89.51% |
 
 ## Interpretation
 
-Models with a large gap between training and testing F1-score may indicate overfitting. Models with low training and testing scores may indicate underfitting. Cross-validation results help assess whether model performance is stable across different folds. Learning curves and validation curves provide additional evidence about whether model complexity is appropriate.
+Hyperparameter tuning produced only marginal improvement, so diagnostics were used to confirm model stability. The results help show whether the model is reliable, whether overfitting is present, and whether the selected model generalizes beyond a single split.
 
-## Recommendation
+## Diagnostic Outputs
 
-The final model should be selected not only by the highest test F1-score, but also by acceptable train/test gap, stable cross-validation performance, and clear interpretability for the capstone report and Power BI dashboard.
+- Cross-validation comparison
+- Train vs test F1 comparison
+- Bootstrap confidence intervals
+- Learning curve
+- Validation curve
+- Calibration curve
+- ROC curve
+- Confusion matrix
+- Feature importance
