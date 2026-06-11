@@ -10,7 +10,7 @@ This file creates poster-style charts for:
 4. All metrics in one colorful grouped bar chart
 
 Run from project root:
-    python -m src.analysis.model_comparison_visuals
+    python -m src.models.model_visuals
 """
 
 from pathlib import Path
@@ -639,28 +639,28 @@ class ModelComparisonVisuals:
         self.plot_single_result_styled(
             df=main_df,
             metric_col="accuracy",
-            title="Main Model Comparison by Accuracy",
+            title="Model Comparison by Accuracy",
             filename="main_model_accuracy_comparison.png",
         )
 
         self.plot_single_result_styled(
             df=main_df,
             metric_col="f1_score",
-            title="Main Model Comparison by F1-Score",
+            title="Model Comparison by F1-Score",
             filename="main_model_f1_comparison.png",
         )
 
         self.plot_single_result_styled(
             df=main_df,
             metric_col="roc_auc",
-            title="Main Model Comparison by ROC-AUC",
+            title="Model Comparison by ROC-AUC",
             filename="main_model_roc_auc_comparison.png",
         )
 
         # Main model colorful all-metrics chart
         self.plot_all_metrics_single_barchart(
             df=main_df,
-            title="Main Model Comparison: All Metrics",
+            title="Model Comparison: All Metrics",
             filename="main_model_all_metrics_single_barchart.png",
         )
 
