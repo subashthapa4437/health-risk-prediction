@@ -1,12 +1,13 @@
 """
-Health Risk Model Diagnostics
------------------------------
+Final Health Risk Model Diagnostics
+-----------------------------------
 
-This module checks model reliability after feature engineering and tuning.
+This module evaluates model reliability and generalization for the final
+health-risk prediction pipeline.
 
 Diagnostics included:
 - Cross-validation comparison
-- Train vs test performance gap
+- Train vs test F1 gap
 - Bootstrap confidence intervals
 - Learning curve
 - Validation curve
@@ -31,6 +32,13 @@ import matplotlib.pyplot as plt
 
 from sklearn.base import clone
 from sklearn.calibration import calibration_curve
+from sklearn.compose import ColumnTransformer
+from sklearn.ensemble import (
+    AdaBoostClassifier,
+    GradientBoostingClassifier,
+    RandomForestClassifier,
+)
+from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (
     accuracy_score,
     precision_score,
@@ -44,23 +52,30 @@ from sklearn.metrics import (
 )
 from sklearn.model_selection import (
     GroupKFold,
-    StratifiedKFold,
     GroupShuffleSplit,
+    StratifiedKFold,
     train_test_split,
     cross_validate,
     learning_curve,
     validation_curve,
 )
+from sklearn.pipeline import Pipeline
+from sklearn.tree import DecisionTreeClassifier
 
 import joblib
 
+from src.config import ROOT_DIR
 from src.models.health_risk_model import HealthRiskModelBuilder
 
 
 warnings.filterwarnings("ignore")
 
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
+# ============================================================
+# PATH SETTINGS
+# ============================================================
+
+PROJECT_ROOT = Path(ROOT_DIR)
 
 DIAGNOSTIC_REPORT_DIR = PROJECT_ROOT / "reports" / "model_diagnostics"
 DIAGNOSTIC_FIGURE_DIR = PROJECT_ROOT / "reports" / "figures" / "model_diagnostics"
@@ -71,9 +86,60 @@ DIAGNOSTIC_FIGURE_DIR.mkdir(parents=True, exist_ok=True)
 MODEL_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
 
+# ============================================================
+# PROFESSIONAL CHART COLORS
+# ============================================================
+
+MODEL_COLORS = {
+    "Gradient Boosting": "#D98C7C",      # dusty coral
+    "Logistic Regression": "#6C8EBF",    # slate blue
+    "AdaBoost": "#9B86BD",               # muted lavender
+    "Random Forest": "#7DAA92",          # sage green
+    "Decision Tree": "#D9B26F",          # soft gold
+}
+
+METRIC_COLORS = {
+    "Accuracy": "#6C8EBF",
+    "Precision": "#7DAA92",
+    "Recall": "#D9B26F",
+    "F1-Score": "#9B86BD",
+    "ROC-AUC": "#D98C7C",
+    "Train F1": "#6C8EBF",
+    "Test F1": "#D98C7C",
+    "Training F1": "#6C8EBF",
+    "Validation F1": "#D98C7C",
+}
+
+
+def style_axis(ax, grid_axis: str = "y"):
+    """
+    Apply poster-friendly clean chart style.
+    """
+
+    ax.set_facecolor("#FCFCFC")
+
+    if grid_axis == "y":
+        ax.grid(axis="y", linestyle="--", linewidth=0.8, alpha=0.25, color="#999999")
+    elif grid_axis == "x":
+        ax.grid(axis="x", linestyle="--", linewidth=0.8, alpha=0.25, color="#999999")
+    else:
+        ax.grid(linestyle="--", linewidth=0.8, alpha=0.25, color="#999999")
+
+    ax.spines["top"].set_visible(False)
+    ax.spines["right"].set_visible(False)
+    ax.spines["left"].set_color("#BBBBBB")
+    ax.spines["bottom"].set_color("#BBBBBB")
+
+    ax.tick_params(axis="both", colors="#333333")
+
+
+# ============================================================
+# DIAGNOSTICS CLASS
+# ============================================================
+
 class HealthRiskModelDiagnostics:
     """
-    Runs diagnostic tests for health-risk classification models.
+    Final diagnostic workflow for health-risk models.
     """
 
     def __init__(self, random_state: int = 42, n_splits: int = 3):
@@ -93,8 +159,9 @@ class HealthRiskModelDiagnostics:
         self.y_test = None
 
         self.models = {}
-        self.cv_name = None
+        self.trained_models = {}
 
+        self.cv_name = None
         self.cv_results_df = None
         self.train_test_df = None
         self.bootstrap_df = None
@@ -103,16 +170,20 @@ class HealthRiskModelDiagnostics:
         self.best_model = None
         self.best_threshold = 0.50
 
-    # ------------------------------------------------------------------
-    # Data preparation
-    # ------------------------------------------------------------------
+    # ========================================================
+    # DATA PREPARATION
+    # ========================================================
 
     def prepare_dataset(self):
         """
-        Load data and apply the same preparation process as the main model file.
+        Prepare data using the same final model pipeline:
+        - corrected SQL joined data
+        - target creation
+        - feature engineering
+        - leakage-safe feature selection
         """
 
-        print("\nPreparing diagnostic dataset...")
+        print("\nPreparing final diagnostic dataset...")
 
         raw_df = self.builder.load_data()
 
@@ -124,44 +195,58 @@ class HealthRiskModelDiagnostics:
         X = df[feature_columns].copy()
         y = df[self.builder.target_column].copy()
 
-        groups = self.builder.find_group_column(df)
+        valid_mask = y.notna()
 
-        self.df = df
+        X = X.loc[valid_mask].copy()
+        y = y.loc[valid_mask].copy()
+        df_valid = df.loc[valid_mask].copy()
+
+        groups = self.builder.find_group_column(df_valid)
+
+        self.df = df_valid
         self.X = X
         self.y = y
         self.groups = groups
 
-        if groups is not None and groups.nunique() >= 4:
+        if groups is not None and groups.nunique(dropna=True) >= 4:
             print(f"\nUsing group-based train/test split by: {self.builder.group_column_used}")
 
-            splitter = GroupShuffleSplit(
-                n_splits=1,
-                test_size=0.25,
-                random_state=self.random_state,
-            )
+            try:
+                splitter = GroupShuffleSplit(
+                    n_splits=1,
+                    test_size=0.25,
+                    random_state=self.random_state,
+                )
 
-            train_idx, test_idx = next(splitter.split(X, y, groups))
+                train_idx, test_idx = next(splitter.split(X, y, groups))
 
-            self.X_train = X.iloc[train_idx].copy()
-            self.X_test = X.iloc[test_idx].copy()
-            self.y_train = y.iloc[train_idx].copy()
-            self.y_test = y.iloc[test_idx].copy()
+                self.X_train = X.iloc[train_idx].copy()
+                self.X_test = X.iloc[test_idx].copy()
+                self.y_train = y.iloc[train_idx].copy()
+                self.y_test = y.iloc[test_idx].copy()
 
-            if self.y_train.nunique() < 2 or self.y_test.nunique() < 2:
-                print("Group split created one-class data. Using stratified split.")
+                if self.y_train.nunique() < 2 or self.y_test.nunique() < 2:
+                    print("Group split created one-class data. Using stratified split.")
+                    self.create_stratified_split()
+
+            except Exception as error:
+                print(f"Group split failed: {error}")
+                print("Using stratified split.")
                 self.create_stratified_split()
 
         else:
             print("\nNo valid group column found. Using stratified split.")
             self.create_stratified_split()
 
+        # Store split in builder so its preprocessor can use correct feature settings
         self.builder.X_train = self.X_train
         self.builder.X_test = self.X_test
         self.builder.y_train = self.y_train
         self.builder.y_test = self.y_test
 
-        preprocessor = self.builder.build_preprocessor(self.X_train)
-        self.models = self.builder.build_models(preprocessor)
+        # Build diagnostic model pipelines independently.
+        # This avoids the old build_models(preprocessor) error.
+        self.models = self.build_diagnostic_models()
 
         print("\nDiagnostic dataset ready.")
         print(f"Total records   : {len(self.X):,}")
@@ -170,7 +255,7 @@ class HealthRiskModelDiagnostics:
         print(f"Total features  : {len(self.builder.feature_columns)}")
 
         print("\nTarget distribution:")
-        print(self.y.value_counts())
+        print(self.y.value_counts().sort_index())
 
     def create_stratified_split(self):
         """
@@ -185,20 +270,94 @@ class HealthRiskModelDiagnostics:
             stratify=self.y,
         )
 
-    # ------------------------------------------------------------------
-    # Cross-validation setup
-    # ------------------------------------------------------------------
+    # ========================================================
+    # MODEL DEFINITIONS
+    # ========================================================
+
+    def build_diagnostic_models(self):
+        """
+        Build diagnostic model pipelines.
+
+        Important:
+        This does NOT call builder.build_models(preprocessor).
+        It uses builder.build_preprocessor(X_train), then creates pipelines.
+        """
+
+        preprocessor = self.builder.build_preprocessor(self.X_train)
+
+        model_definitions = {
+            "Gradient Boosting": GradientBoostingClassifier(
+                n_estimators=100,
+                learning_rate=0.04,
+                max_depth=2,
+                min_samples_leaf=20,
+                subsample=0.85,
+                random_state=self.random_state,
+            ),
+
+            "Logistic Regression": LogisticRegression(
+                max_iter=4000,
+                class_weight="balanced",
+                C=1.0,
+                random_state=self.random_state,
+            ),
+
+            "AdaBoost": AdaBoostClassifier(
+                n_estimators=120,
+                learning_rate=0.08,
+                random_state=self.random_state,
+            ),
+
+            "Random Forest": RandomForestClassifier(
+                n_estimators=250,
+                max_depth=12,
+                min_samples_leaf=5,
+                min_samples_split=10,
+                max_features="sqrt",
+                class_weight="balanced_subsample",
+                n_jobs=1,
+                random_state=self.random_state,
+            ),
+
+            "Decision Tree": DecisionTreeClassifier(
+                max_depth=6,
+                min_samples_leaf=25,
+                min_samples_split=40,
+                class_weight="balanced",
+                random_state=self.random_state,
+            ),
+        }
+
+        models = {}
+
+        for model_name, estimator in model_definitions.items():
+            models[model_name] = Pipeline(
+                steps=[
+                    ("preprocessor", clone(preprocessor)),
+                    ("model", estimator),
+                ]
+            )
+
+        return models
+
+    # ========================================================
+    # CROSS-VALIDATION SETUP
+    # ========================================================
 
     def get_cv_strategy(self):
         """
         Return cross-validation strategy.
         """
 
-        if self.groups is not None and self.groups.nunique() >= self.n_splits:
-            self.cv_name = "GroupKFold"
-            return GroupKFold(n_splits=self.n_splits), self.groups
+        if self.groups is not None:
+            unique_groups = self.groups.nunique(dropna=True)
+
+            if unique_groups >= self.n_splits:
+                self.cv_name = "GroupKFold"
+                return GroupKFold(n_splits=self.n_splits), self.groups
 
         self.cv_name = "StratifiedKFold"
+
         return StratifiedKFold(
             n_splits=self.n_splits,
             shuffle=True,
@@ -207,7 +366,7 @@ class HealthRiskModelDiagnostics:
 
     def get_stratified_cv_strategy(self):
         """
-        Return stratified cross-validation fallback.
+        Return stratified fallback.
         """
 
         self.cv_name = "StratifiedKFold"
@@ -218,13 +377,13 @@ class HealthRiskModelDiagnostics:
             random_state=self.random_state,
         ), None
 
-    # ------------------------------------------------------------------
-    # Prediction and scoring helpers
-    # ------------------------------------------------------------------
+    # ========================================================
+    # PREDICTION AND SCORING HELPERS
+    # ========================================================
 
     def get_probability(self, model, X):
         """
-        Get predicted probability for the high-risk class.
+        Get predicted probability for high-risk class.
         """
 
         if hasattr(model, "predict_proba"):
@@ -237,7 +396,7 @@ class HealthRiskModelDiagnostics:
 
         return model.predict(X)
 
-    def evaluate_predictions(self, y_true, y_prob, threshold: float) -> dict:
+    def evaluate_predictions(self, y_true, y_prob, threshold: float):
         """
         Evaluate predictions at one threshold.
         """
@@ -245,9 +404,9 @@ class HealthRiskModelDiagnostics:
         y_pred = (y_prob >= threshold).astype(int)
 
         try:
-            roc_auc = roc_auc_score(y_true, y_prob)
+            auc_value = roc_auc_score(y_true, y_prob)
         except Exception:
-            roc_auc = np.nan
+            auc_value = np.nan
 
         return {
             "threshold": threshold,
@@ -255,26 +414,26 @@ class HealthRiskModelDiagnostics:
             "precision": precision_score(y_true, y_pred, zero_division=0),
             "recall": recall_score(y_true, y_pred, zero_division=0),
             "f1_score": f1_score(y_true, y_pred, zero_division=0),
-            "roc_auc": roc_auc,
+            "roc_auc": auc_value,
         }
 
-    def balanced_score(self, result: dict) -> float:
+    def balanced_score(self, result: dict):
         """
-        Balanced score used for threshold and model selection.
+        Balanced score aligned with final model selection.
         """
 
         roc_auc = 0 if np.isnan(result["roc_auc"]) else result["roc_auc"]
 
         return (
-            0.40 * result["accuracy"]
+            0.30 * result["accuracy"]
             + 0.30 * result["f1_score"]
-            + 0.15 * result["recall"]
+            + 0.25 * result["recall"]
             + 0.15 * roc_auc
         )
 
     def find_best_threshold(self, y_true, y_prob):
         """
-        Select threshold using balanced score.
+        Select threshold using validation data.
         """
 
         rows = []
@@ -283,7 +442,7 @@ class HealthRiskModelDiagnostics:
             result = self.evaluate_predictions(
                 y_true=y_true,
                 y_prob=y_prob,
-                threshold=threshold,
+                threshold=float(threshold),
             )
 
             result["balanced_score"] = self.balanced_score(result)
@@ -294,16 +453,16 @@ class HealthRiskModelDiagnostics:
 
         return float(best_row["threshold"]), threshold_df
 
-    # ------------------------------------------------------------------
-    # Cross-validation
-    # ------------------------------------------------------------------
+    # ========================================================
+    # CROSS-VALIDATION
+    # ========================================================
 
     def run_cross_validation(self):
         """
         Run cross-validation for all models.
         """
 
-        print("\nRunning cross-validation...")
+        print("\nRunning cross-validation diagnostics...")
 
         scoring = {
             "accuracy": "accuracy",
@@ -380,9 +539,9 @@ class HealthRiskModelDiagnostics:
             }
 
             row["diagnostic_score"] = (
-                0.40 * row["accuracy_mean"]
+                0.30 * row["accuracy_mean"]
                 + 0.30 * row["f1_mean"]
-                + 0.15 * row["recall_mean"]
+                + 0.25 * row["recall_mean"]
                 + 0.15 * row["roc_auc_mean"]
             )
 
@@ -396,7 +555,10 @@ class HealthRiskModelDiagnostics:
             )
 
         results_df = pd.DataFrame(rows)
-        results_df = results_df.sort_values("diagnostic_score", ascending=False)
+        results_df = results_df.sort_values(
+            "diagnostic_score",
+            ascending=False,
+        ).reset_index(drop=True)
 
         self.cv_results_df = results_df
 
@@ -407,9 +569,9 @@ class HealthRiskModelDiagnostics:
 
         return results_df
 
-    # ------------------------------------------------------------------
-    # Train/test diagnostics
-    # ------------------------------------------------------------------
+    # ========================================================
+    # TRAIN/TEST DIAGNOSTICS
+    # ========================================================
 
     def run_train_test_diagnostics(self):
         """
@@ -503,13 +665,17 @@ class HealthRiskModelDiagnostics:
             )
 
         results_df = pd.DataFrame(rows)
-        results_df = results_df.sort_values("diagnostic_score", ascending=False)
+        results_df = results_df.sort_values(
+            "diagnostic_score",
+            ascending=False,
+        ).reset_index(drop=True)
 
         self.train_test_df = results_df
 
         self.best_model_name = results_df.iloc[0]["model_name"]
         self.best_threshold = float(results_df.iloc[0]["threshold"])
         self.best_model = trained_models[self.best_model_name]
+        self.trained_models = trained_models
 
         output_path = DIAGNOSTIC_REPORT_DIR / "train_test_diagnostic_results.csv"
         results_df.to_csv(output_path, index=False)
@@ -518,13 +684,13 @@ class HealthRiskModelDiagnostics:
 
         return results_df
 
-    # ------------------------------------------------------------------
-    # Bootstrap confidence intervals
-    # ------------------------------------------------------------------
+    # ========================================================
+    # BOOTSTRAP CONFIDENCE INTERVALS
+    # ========================================================
 
     def run_bootstrap_confidence_intervals(self, n_bootstrap: int = 500):
         """
-        Estimate confidence intervals for the best diagnostic model.
+        Estimate confidence intervals for best diagnostic model.
         """
 
         print("\nRunning bootstrap confidence intervals...")
@@ -586,13 +752,13 @@ class HealthRiskModelDiagnostics:
 
         return summary_df
 
-    # ------------------------------------------------------------------
-    # Plots
-    # ------------------------------------------------------------------
+    # ========================================================
+    # PLOTS
+    # ========================================================
 
     def plot_cross_validation_comparison(self):
         """
-        Plot cross-validation comparison.
+        Plot cross-validation model comparison.
         """
 
         df = self.cv_results_df.copy().sort_values("diagnostic_score", ascending=False)
@@ -605,45 +771,75 @@ class HealthRiskModelDiagnostics:
             "roc_auc_mean",
         ]
 
-        labels = [
-            "Accuracy",
-            "Precision",
-            "Recall",
-            "F1-Score",
-            "ROC-AUC",
+        labels = ["Accuracy", "Precision", "Recall", "F1-Score", "ROC-AUC"]
+
+        colors = [
+            METRIC_COLORS["Accuracy"],
+            METRIC_COLORS["Precision"],
+            METRIC_COLORS["Recall"],
+            METRIC_COLORS["F1-Score"],
+            METRIC_COLORS["ROC-AUC"],
         ]
 
         x = np.arange(len(df))
         width = 0.15
 
-        plt.figure(figsize=(13, 6))
+        fig, ax = plt.subplots(figsize=(15, 7.5), facecolor="white")
+        style_axis(ax)
 
         for i, metric in enumerate(metrics):
-            plt.bar(
-                x + i * width,
+            bars = ax.bar(
+                x + (i - 2) * width,
                 df[metric] * 100,
                 width,
                 label=labels[i],
+                color=colors[i],
+                edgecolor="#555555",
+                linewidth=0.7,
+                alpha=0.95,
             )
 
-        plt.title("Cross-Validation Model Comparison", fontsize=16, fontweight="bold")
-        plt.ylabel("Score (%)", fontsize=12)
-        plt.xticks(
-            x + width * 2,
-            df["model_name"],
-            rotation=25,
-            ha="right",
+            for bar in bars:
+                height = bar.get_height()
+                ax.text(
+                    bar.get_x() + bar.get_width() / 2,
+                    height + 1,
+                    f"{height:.1f}",
+                    ha="center",
+                    va="bottom",
+                    fontsize=8.5,
+                    fontweight="bold",
+                    color="#333333",
+                )
+
+        ax.set_title(
+            "Cross-Validation Model Comparison",
+            fontsize=22,
+            fontweight="bold",
+            color="#222222",
+            pad=18,
         )
-        plt.ylim(0, 105)
-        plt.legend()
-        plt.grid(axis="y", alpha=0.3)
+
+        ax.set_ylabel("Score (%)", fontsize=14, fontweight="bold", color="#333333")
+        ax.set_xticks(x)
+        ax.set_xticklabels(df["model_name"], rotation=15, ha="right", fontsize=12)
+        ax.set_ylim(0, 115)
+
+        ax.legend(
+            loc="upper center",
+            bbox_to_anchor=(0.5, -0.10),
+            ncol=5,
+            frameon=False,
+            fontsize=12,
+        )
+
         plt.tight_layout()
 
         output_path = DIAGNOSTIC_FIGURE_DIR / "cross_validation_model_comparison.png"
         poster_path = DIAGNOSTIC_FIGURE_DIR / "poster_cross_validation_model_comparison.png"
 
-        plt.savefig(output_path, dpi=300, bbox_inches="tight")
-        plt.savefig(poster_path, dpi=300, bbox_inches="tight")
+        plt.savefig(output_path, dpi=300, bbox_inches="tight", facecolor="white")
+        plt.savefig(poster_path, dpi=300, bbox_inches="tight", facecolor="white")
         plt.close()
 
         print(f"Saved: {output_path}")
@@ -651,7 +847,7 @@ class HealthRiskModelDiagnostics:
 
     def plot_train_test_f1_gap(self):
         """
-        Plot train and test F1-score comparison.
+        Plot train vs test F1-score.
         """
 
         df = self.train_test_df.copy().sort_values("diagnostic_score", ascending=False)
@@ -659,40 +855,64 @@ class HealthRiskModelDiagnostics:
         x = np.arange(len(df))
         width = 0.35
 
-        plt.figure(figsize=(10, 6))
+        fig, ax = plt.subplots(figsize=(12, 7), facecolor="white")
+        style_axis(ax)
 
-        train_bars = plt.bar(
+        train_bars = ax.bar(
             x - width / 2,
             df["train_f1"] * 100,
             width,
             label="Train F1",
+            color=METRIC_COLORS["Train F1"],
+            edgecolor="#555555",
+            linewidth=0.7,
+            alpha=0.95,
         )
 
-        test_bars = plt.bar(
+        test_bars = ax.bar(
             x + width / 2,
             df["test_f1"] * 100,
             width,
             label="Test F1",
+            color=METRIC_COLORS["Test F1"],
+            edgecolor="#555555",
+            linewidth=0.7,
+            alpha=0.95,
         )
 
-        plt.title("Train vs Test F1-Score", fontsize=16, fontweight="bold")
-        plt.ylabel("F1-Score (%)", fontsize=12)
-        plt.xticks(x, df["model_name"], rotation=25, ha="right")
-        plt.ylim(0, 105)
-        plt.legend()
-        plt.grid(axis="y", alpha=0.3)
+        ax.set_title(
+            "Train vs Test F1-Score",
+            fontsize=22,
+            fontweight="bold",
+            color="#222222",
+            pad=18,
+        )
+
+        ax.set_ylabel("F1-Score (%)", fontsize=14, fontweight="bold", color="#333333")
+        ax.set_xticks(x)
+        ax.set_xticklabels(df["model_name"], rotation=15, ha="right", fontsize=12)
+        ax.set_ylim(0, 115)
+
+        ax.legend(
+            loc="upper center",
+            bbox_to_anchor=(0.5, -0.10),
+            ncol=2,
+            frameon=False,
+            fontsize=12,
+        )
 
         for bars in [train_bars, test_bars]:
             for bar in bars:
                 height = bar.get_height()
-                plt.text(
+                ax.text(
                     bar.get_x() + bar.get_width() / 2,
                     height + 1,
-                    f"{height:.1f}%",
+                    f"{height:.1f}",
                     ha="center",
                     va="bottom",
                     fontsize=9,
                     fontweight="bold",
+                    color="#333333",
                 )
 
         plt.tight_layout()
@@ -700,8 +920,8 @@ class HealthRiskModelDiagnostics:
         output_path = DIAGNOSTIC_FIGURE_DIR / "train_test_f1_comparison.png"
         poster_path = DIAGNOSTIC_FIGURE_DIR / "poster_train_test_f1_comparison.png"
 
-        plt.savefig(output_path, dpi=300, bbox_inches="tight")
-        plt.savefig(poster_path, dpi=300, bbox_inches="tight")
+        plt.savefig(output_path, dpi=300, bbox_inches="tight", facecolor="white")
+        plt.savefig(poster_path, dpi=300, bbox_inches="tight", facecolor="white")
         plt.close()
 
         print(f"Saved: {output_path}")
@@ -709,13 +929,12 @@ class HealthRiskModelDiagnostics:
 
     def plot_learning_curve(self):
         """
-        Plot learning curve for the diagnostic best model.
+        Plot learning curve for best diagnostic model.
         """
 
         print("\nCreating learning curve...")
 
         cv, cv_groups = self.get_cv_strategy()
-
         train_sizes = np.linspace(0.2, 1.0, 5)
 
         try:
@@ -775,55 +994,64 @@ class HealthRiskModelDiagnostics:
         learning_path = DIAGNOSTIC_REPORT_DIR / "learning_curve_results.csv"
         learning_df.to_csv(learning_path, index=False)
 
-        plt.figure(figsize=(9, 6))
+        fig, ax = plt.subplots(figsize=(10, 7), facecolor="white")
+        style_axis(ax)
 
-        plt.plot(
+        ax.plot(
             train_sizes_abs,
             train_mean * 100,
             marker="o",
-            linewidth=2,
+            linewidth=2.5,
+            color=METRIC_COLORS["Training F1"],
             label="Training F1",
         )
 
-        plt.fill_between(
+        ax.fill_between(
             train_sizes_abs,
             (train_mean - train_std) * 100,
             (train_mean + train_std) * 100,
-            alpha=0.2,
+            color=METRIC_COLORS["Training F1"],
+            alpha=0.15,
         )
 
-        plt.plot(
+        ax.plot(
             train_sizes_abs,
             val_mean * 100,
             marker="o",
-            linewidth=2,
+            linewidth=2.5,
+            color=METRIC_COLORS["Validation F1"],
             label="Validation F1",
         )
 
-        plt.fill_between(
+        ax.fill_between(
             train_sizes_abs,
             (val_mean - val_std) * 100,
             (val_mean + val_std) * 100,
-            alpha=0.2,
+            color=METRIC_COLORS["Validation F1"],
+            alpha=0.15,
         )
 
-        plt.title(
+        ax.set_title(
             f"Learning Curve - {self.best_model_name}",
-            fontsize=16,
+            fontsize=22,
             fontweight="bold",
+            color="#222222",
+            pad=18,
         )
-        plt.xlabel("Training Records", fontsize=12)
-        plt.ylabel("F1-Score (%)", fontsize=12)
-        plt.ylim(0, 105)
-        plt.legend()
-        plt.grid(alpha=0.3)
+
+        ax.set_xlabel("Training Records", fontsize=14, fontweight="bold")
+        ax.set_ylabel("F1-Score (%)", fontsize=14, fontweight="bold")
+        ax.set_ylim(0, 115)
+
+        ax.legend(frameon=False, fontsize=12)
+
         plt.tight_layout()
 
         output_path = DIAGNOSTIC_FIGURE_DIR / "learning_curve_best_model.png"
         poster_path = DIAGNOSTIC_FIGURE_DIR / "poster_learning_curve_best_model.png"
 
-        plt.savefig(output_path, dpi=300, bbox_inches="tight")
-        plt.savefig(poster_path, dpi=300, bbox_inches="tight")
+        plt.savefig(output_path, dpi=300, bbox_inches="tight", facecolor="white")
+        plt.savefig(poster_path, dpi=300, bbox_inches="tight", facecolor="white")
         plt.close()
 
         print(f"Saved learning curve data: {learning_path}")
@@ -832,7 +1060,7 @@ class HealthRiskModelDiagnostics:
 
     def plot_validation_curve(self):
         """
-        Plot validation curve for Logistic Regression C parameter.
+        Plot validation curve for Logistic Regression C.
         """
 
         print("\nCreating validation curve...")
@@ -844,20 +1072,7 @@ class HealthRiskModelDiagnostics:
             return
 
         param_range = np.array(
-            [
-                0.001,
-                0.005,
-                0.01,
-                0.05,
-                0.1,
-                0.3,
-                0.5,
-                1,
-                2,
-                5,
-                10,
-                20,
-            ]
+            [0.001, 0.005, 0.01, 0.05, 0.1, 0.3, 0.5, 1, 2, 5, 10, 20]
         )
 
         cv, cv_groups = self.get_cv_strategy()
@@ -922,55 +1137,63 @@ class HealthRiskModelDiagnostics:
         validation_path = DIAGNOSTIC_REPORT_DIR / "validation_curve_logistic_regression_c.csv"
         validation_df.to_csv(validation_path, index=False)
 
-        plt.figure(figsize=(9, 6))
+        fig, ax = plt.subplots(figsize=(10, 7), facecolor="white")
+        style_axis(ax)
 
-        plt.semilogx(
+        ax.semilogx(
             param_range,
             train_mean * 100,
             marker="o",
-            linewidth=2,
+            linewidth=2.5,
+            color=METRIC_COLORS["Training F1"],
             label="Training F1",
         )
 
-        plt.fill_between(
+        ax.fill_between(
             param_range,
             (train_mean - train_std) * 100,
             (train_mean + train_std) * 100,
-            alpha=0.2,
+            color=METRIC_COLORS["Training F1"],
+            alpha=0.15,
         )
 
-        plt.semilogx(
+        ax.semilogx(
             param_range,
             val_mean * 100,
             marker="o",
-            linewidth=2,
+            linewidth=2.5,
+            color=METRIC_COLORS["Validation F1"],
             label="Validation F1",
         )
 
-        plt.fill_between(
+        ax.fill_between(
             param_range,
             (val_mean - val_std) * 100,
             (val_mean + val_std) * 100,
-            alpha=0.2,
+            color=METRIC_COLORS["Validation F1"],
+            alpha=0.15,
         )
 
-        plt.title(
+        ax.set_title(
             "Validation Curve - Logistic Regression C",
-            fontsize=16,
+            fontsize=22,
             fontweight="bold",
+            color="#222222",
+            pad=18,
         )
-        plt.xlabel("C Value", fontsize=12)
-        plt.ylabel("F1-Score (%)", fontsize=12)
-        plt.ylim(0, 105)
-        plt.legend()
-        plt.grid(alpha=0.3)
+
+        ax.set_xlabel("C Value", fontsize=14, fontweight="bold")
+        ax.set_ylabel("F1-Score (%)", fontsize=14, fontweight="bold")
+        ax.set_ylim(0, 115)
+        ax.legend(frameon=False, fontsize=12)
+
         plt.tight_layout()
 
         output_path = DIAGNOSTIC_FIGURE_DIR / "validation_curve_logistic_regression_c.png"
         poster_path = DIAGNOSTIC_FIGURE_DIR / "poster_validation_curve_logistic_regression_c.png"
 
-        plt.savefig(output_path, dpi=300, bbox_inches="tight")
-        plt.savefig(poster_path, dpi=300, bbox_inches="tight")
+        plt.savefig(output_path, dpi=300, bbox_inches="tight", facecolor="white")
+        plt.savefig(poster_path, dpi=300, bbox_inches="tight", facecolor="white")
         plt.close()
 
         print(f"Saved validation curve data: {validation_path}")
@@ -979,7 +1202,7 @@ class HealthRiskModelDiagnostics:
 
     def plot_calibration_curve(self):
         """
-        Plot calibration curve for the diagnostic best model.
+        Plot calibration curve for best diagnostic model.
         """
 
         print("\nCreating calibration curve...")
@@ -1003,40 +1226,46 @@ class HealthRiskModelDiagnostics:
         calibration_path = DIAGNOSTIC_REPORT_DIR / "calibration_curve_results.csv"
         calibration_df.to_csv(calibration_path, index=False)
 
-        plt.figure(figsize=(7, 6))
+        fig, ax = plt.subplots(figsize=(8, 7), facecolor="white")
+        style_axis(ax)
 
-        plt.plot(
+        ax.plot(
             prob_pred,
             prob_true,
             marker="o",
-            linewidth=2,
+            linewidth=2.5,
+            color=MODEL_COLORS.get(self.best_model_name, "#D98C7C"),
             label=self.best_model_name,
         )
 
-        plt.plot(
+        ax.plot(
             [0, 1],
             [0, 1],
             linestyle="--",
-            linewidth=1,
+            linewidth=1.5,
+            color="#777777",
             label="Perfect calibration",
         )
 
-        plt.title(
+        ax.set_title(
             f"Calibration Curve - {self.best_model_name}",
-            fontsize=16,
+            fontsize=22,
             fontweight="bold",
+            color="#222222",
+            pad=18,
         )
-        plt.xlabel("Mean Predicted Probability", fontsize=12)
-        plt.ylabel("Observed High-Risk Rate", fontsize=12)
-        plt.legend()
-        plt.grid(alpha=0.3)
+
+        ax.set_xlabel("Mean Predicted Probability", fontsize=13, fontweight="bold")
+        ax.set_ylabel("Observed High-Risk Rate", fontsize=13, fontweight="bold")
+        ax.legend(frameon=False, fontsize=12)
+
         plt.tight_layout()
 
         output_path = DIAGNOSTIC_FIGURE_DIR / "calibration_curve_best_model.png"
         poster_path = DIAGNOSTIC_FIGURE_DIR / "poster_calibration_curve_best_model.png"
 
-        plt.savefig(output_path, dpi=300, bbox_inches="tight")
-        plt.savefig(poster_path, dpi=300, bbox_inches="tight")
+        plt.savefig(output_path, dpi=300, bbox_inches="tight", facecolor="white")
+        plt.savefig(poster_path, dpi=300, bbox_inches="tight", facecolor="white")
         plt.close()
 
         print(f"Saved calibration data: {calibration_path}")
@@ -1045,7 +1274,7 @@ class HealthRiskModelDiagnostics:
 
     def plot_roc_curve_best_model(self):
         """
-        Plot ROC curve for the diagnostic best model.
+        Plot ROC curve for best diagnostic model.
         """
 
         y_prob = self.get_probability(self.best_model, self.X_test)
@@ -1064,33 +1293,45 @@ class HealthRiskModelDiagnostics:
         roc_path = DIAGNOSTIC_REPORT_DIR / "roc_curve_best_model.csv"
         roc_df.to_csv(roc_path, index=False)
 
-        plt.figure(figsize=(7, 6))
+        fig, ax = plt.subplots(figsize=(8, 7), facecolor="white")
+        style_axis(ax)
 
-        plt.plot(
+        ax.plot(
             fpr,
             tpr,
-            linewidth=2,
+            linewidth=2.8,
+            color=MODEL_COLORS.get(self.best_model_name, "#6C8EBF"),
             label=f"{self.best_model_name} (AUC={auc_value:.3f})",
         )
 
-        plt.plot([0, 1], [0, 1], linestyle="--", linewidth=1)
-
-        plt.title(
-            f"ROC Curve - {self.best_model_name}",
-            fontsize=16,
-            fontweight="bold",
+        ax.plot(
+            [0, 1],
+            [0, 1],
+            linestyle="--",
+            linewidth=1.5,
+            color="#777777",
+            label="Random baseline",
         )
-        plt.xlabel("False Positive Rate", fontsize=12)
-        plt.ylabel("True Positive Rate", fontsize=12)
-        plt.legend()
-        plt.grid(alpha=0.3)
+
+        ax.set_title(
+            f"ROC Curve - {self.best_model_name}",
+            fontsize=22,
+            fontweight="bold",
+            color="#222222",
+            pad=18,
+        )
+
+        ax.set_xlabel("False Positive Rate", fontsize=13, fontweight="bold")
+        ax.set_ylabel("True Positive Rate", fontsize=13, fontweight="bold")
+        ax.legend(frameon=False, fontsize=12, loc="lower right")
+
         plt.tight_layout()
 
         output_path = DIAGNOSTIC_FIGURE_DIR / "roc_curve_best_model.png"
         poster_path = DIAGNOSTIC_FIGURE_DIR / "poster_roc_curve_best_model.png"
 
-        plt.savefig(output_path, dpi=300, bbox_inches="tight")
-        plt.savefig(poster_path, dpi=300, bbox_inches="tight")
+        plt.savefig(output_path, dpi=300, bbox_inches="tight", facecolor="white")
+        plt.savefig(poster_path, dpi=300, bbox_inches="tight", facecolor="white")
         plt.close()
 
         print(f"Saved ROC data: {roc_path}")
@@ -1099,7 +1340,7 @@ class HealthRiskModelDiagnostics:
 
     def plot_confusion_matrix_best_model(self):
         """
-        Plot confusion matrix for the diagnostic best model.
+        Plot confusion matrix for best diagnostic model.
         """
 
         y_prob = self.get_probability(self.best_model, self.X_test)
@@ -1115,15 +1356,18 @@ class HealthRiskModelDiagnostics:
 
         labels = ["Not High Risk", "High Risk"]
 
-        fig, ax = plt.subplots(figsize=(8, 6.5))
-        image = ax.imshow(matrix, cmap="viridis")
+        fig, ax = plt.subplots(figsize=(8.5, 7), facecolor="white")
+        ax.set_facecolor("#FCFCFC")
+
+        image = ax.imshow(matrix, cmap="Blues")
 
         ax.set_title(
             f"Confusion Matrix - {self.best_model_name}\n"
             f"Accuracy: {accuracy * 100:.2f}% | Errors: {wrong:,} / {total:,}",
-            fontsize=16,
+            fontsize=18,
             fontweight="bold",
-            pad=18,
+            color="#222222",
+            pad=20,
         )
 
         ax.set_xlabel("Predicted Label", fontsize=13, fontweight="bold", labelpad=10)
@@ -1132,8 +1376,8 @@ class HealthRiskModelDiagnostics:
         ax.set_xticks([0, 1])
         ax.set_yticks([0, 1])
 
-        ax.set_xticklabels(labels, fontsize=12, fontweight="bold")
-        ax.set_yticklabels(labels, fontsize=12, fontweight="bold")
+        ax.set_xticklabels(labels, fontsize=12, fontweight="bold", color="#333333")
+        ax.set_yticklabels(labels, fontsize=12, fontweight="bold", color="#333333")
 
         threshold_value = matrix.max() / 2
 
@@ -1142,7 +1386,7 @@ class HealthRiskModelDiagnostics:
                 cell_value = matrix[row, col]
                 cell_percent = percentages[row, col]
 
-                text_color = "black" if cell_value > threshold_value else "white"
+                text_color = "white" if cell_value > threshold_value else "#222222"
 
                 ax.text(
                     col,
@@ -1151,20 +1395,25 @@ class HealthRiskModelDiagnostics:
                     ha="center",
                     va="center",
                     color=text_color,
-                    fontsize=15,
+                    fontsize=16,
                     fontweight="bold",
                 )
 
         cbar = fig.colorbar(image, ax=ax, fraction=0.046, pad=0.04)
-        cbar.ax.tick_params(labelsize=11)
+        cbar.ax.tick_params(labelsize=11, colors="#333333")
+
+        ax.spines["top"].set_visible(False)
+        ax.spines["right"].set_visible(False)
+        ax.spines["left"].set_color("#BBBBBB")
+        ax.spines["bottom"].set_color("#BBBBBB")
 
         plt.tight_layout()
 
         output_path = DIAGNOSTIC_FIGURE_DIR / "confusion_matrix_best_model.png"
         poster_path = DIAGNOSTIC_FIGURE_DIR / "poster_confusion_matrix_best_model.png"
 
-        plt.savefig(output_path, dpi=300, bbox_inches="tight")
-        plt.savefig(poster_path, dpi=300, bbox_inches="tight")
+        plt.savefig(output_path, dpi=300, bbox_inches="tight", facecolor="white")
+        plt.savefig(poster_path, dpi=300, bbox_inches="tight", facecolor="white")
         plt.close()
 
         print(f"Saved: {output_path}")
@@ -1186,7 +1435,7 @@ class HealthRiskModelDiagnostics:
 
     def plot_feature_importance_best_model(self):
         """
-        Plot feature importance for the diagnostic best model.
+        Plot feature importance for best diagnostic model.
         """
 
         estimator = self.best_model.named_steps["model"]
@@ -1232,26 +1481,39 @@ class HealthRiskModelDiagnostics:
 
         top_features = importance_df.head(15).sort_values("importance", ascending=True)
 
-        plt.figure(figsize=(10, 8))
-        bars = plt.barh(top_features["feature"], top_features["importance"])
+        fig, ax = plt.subplots(figsize=(11, 8.5), facecolor="white")
+        style_axis(ax, grid_axis="x")
 
-        plt.title(
-            f"Top Health Risk Predictors - {self.best_model_name}",
-            fontsize=15,
-            fontweight="bold",
+        bars = ax.barh(
+            top_features["feature"],
+            top_features["importance"],
+            color="#6C8EBF",
+            edgecolor="#555555",
+            linewidth=0.7,
+            alpha=0.95,
         )
-        plt.xlabel(importance_label, fontsize=12)
-        plt.ylabel("Feature", fontsize=12)
-        plt.grid(axis="x", alpha=0.3)
+
+        ax.set_title(
+            f"Top Health Risk Predictors - {self.best_model_name}",
+            fontsize=20,
+            fontweight="bold",
+            color="#222222",
+            pad=18,
+        )
+
+        ax.set_xlabel(importance_label, fontsize=13, fontweight="bold")
+        ax.set_ylabel("Feature", fontsize=13, fontweight="bold")
 
         for bar in bars:
             width = bar.get_width()
-            plt.text(
+            ax.text(
                 width,
                 bar.get_y() + bar.get_height() / 2,
                 f" {width:.3f}",
                 va="center",
-                fontsize=9,
+                fontsize=9.5,
+                fontweight="bold",
+                color="#333333",
             )
 
         plt.tight_layout()
@@ -1259,17 +1521,17 @@ class HealthRiskModelDiagnostics:
         output_path = DIAGNOSTIC_FIGURE_DIR / "feature_importance_best_model.png"
         poster_path = DIAGNOSTIC_FIGURE_DIR / "poster_feature_importance_best_model.png"
 
-        plt.savefig(output_path, dpi=300, bbox_inches="tight")
-        plt.savefig(poster_path, dpi=300, bbox_inches="tight")
+        plt.savefig(output_path, dpi=300, bbox_inches="tight", facecolor="white")
+        plt.savefig(poster_path, dpi=300, bbox_inches="tight", facecolor="white")
         plt.close()
 
         print(f"Saved feature importance data: {importance_path}")
         print(f"Saved: {output_path}")
         print(f"Saved: {poster_path}")
 
-    # ------------------------------------------------------------------
-    # Save outputs
-    # ------------------------------------------------------------------
+    # ========================================================
+    # SAVE OUTPUTS
+    # ========================================================
 
     def save_best_model(self):
         """
@@ -1285,7 +1547,7 @@ class HealthRiskModelDiagnostics:
                 "model_name": self.best_model_name,
                 "feature_columns": self.builder.feature_columns,
                 "target_type": "current_health_risk",
-                "diagnostic_method": "cross_validation_and_train_test_gap",
+                "diagnostic_method": "cross_validation_train_test_gap_bootstrap",
             },
             model_path,
         )
@@ -1347,7 +1609,7 @@ Best diagnostic model: **{test_best["model_name"]}**
 | Recall | {test_best["test_recall"] * 100:.2f}% |
 | F1-Score | {test_best["test_f1"] * 100:.2f}% |
 | ROC-AUC | {test_best["test_roc_auc"] * 100:.2f}% |
-| Train-Test F1 Gap | {test_best["f1_gap"] * 100:.2f}% |
+| Train-Test F1 Gap | {test_best["f1_gap"]:.4f} |
 
 ## Bootstrap 95% Confidence Intervals
 
@@ -1357,7 +1619,9 @@ Best diagnostic model: **{test_best["model_name"]}**
 
 ## Interpretation
 
-Hyperparameter tuning produced only marginal improvement, so diagnostics were used to confirm model stability. The results help show whether the model is reliable, whether overfitting is present, and whether the selected model generalizes beyond a single split.
+Diagnostics were used to check model reliability, generalization, and overfitting.
+
+A small train-test F1 gap indicates better generalization. A large gap indicates overfitting and should be discussed in the poster/report.
 
 ## Diagnostic Outputs
 
@@ -1404,7 +1668,7 @@ Hyperparameter tuning produced only marginal improvement, so diagnostics were us
         print(f"Recall    : {test_best['test_recall'] * 100:.2f}%")
         print(f"F1-Score  : {test_best['test_f1'] * 100:.2f}%")
         print(f"ROC-AUC   : {test_best['test_roc_auc'] * 100:.2f}%")
-        print(f"F1 Gap    : {test_best['f1_gap'] * 100:.2f}%")
+        print(f"F1 Gap    : {test_best['f1_gap']:.4f}")
 
         print("\nFull Train/Test Diagnostic Comparison:")
         print(
@@ -1424,16 +1688,16 @@ Hyperparameter tuning produced only marginal improvement, so diagnostics were us
 
         print("=" * 80 + "\n")
 
-    # ------------------------------------------------------------------
-    # Main workflow
-    # ------------------------------------------------------------------
+    # ========================================================
+    # MAIN WORKFLOW
+    # ========================================================
 
     def run(self):
         """
         Run full diagnostics workflow.
         """
 
-        print("\nStarting Health Risk Model Diagnostics...\n")
+        print("\nStarting final health-risk model diagnostics...\n")
 
         self.prepare_dataset()
 
@@ -1455,8 +1719,12 @@ Hyperparameter tuning produced only marginal improvement, so diagnostics were us
         self.create_summary_report(bootstrap_ci_df)
         self.print_final_summary()
 
-        print("Health risk model diagnostics completed successfully.")
+        print("Final health-risk model diagnostics completed successfully.")
 
+
+# ============================================================
+# SCRIPT ENTRY POINT
+# ============================================================
 
 if __name__ == "__main__":
     diagnostics = HealthRiskModelDiagnostics()

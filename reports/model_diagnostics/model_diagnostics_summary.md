@@ -11,43 +11,45 @@ Cross-validation method used: **GroupKFold**
 
 ## Best Cross-Validation Model
 
-Best model by cross-validation: **Logistic Regression**
+Best model by cross-validation: **Random Forest**
 
 | Metric | Mean | Std |
 |---|---:|---:|
-| Accuracy | 81.61% | 3.49% |
-| Precision | 54.66% | 9.75% |
-| Recall | 79.11% | 5.41% |
-| F1-Score | 63.88% | 6.74% |
-| ROC-AUC | 86.71% | 0.27% |
+| Accuracy | 95.92% | 0.50% |
+| Precision | 90.38% | 2.43% |
+| Recall | 88.90% | 2.92% |
+| F1-Score | 89.63% | 2.67% |
+| ROC-AUC | 99.03% | 0.17% |
 
 ## Best Train/Test Diagnostic Model
 
-Best diagnostic model: **Logistic Regression**
+Best diagnostic model: **Gradient Boosting**
 
 | Metric | Score |
 |---|---:|
-| Threshold | 0.60 |
-| Accuracy | 85.33% |
-| Precision | 61.52% |
-| Recall | 76.15% |
-| F1-Score | 68.06% |
-| ROC-AUC | 88.45% |
-| Train-Test F1 Gap | -1.16% |
+| Threshold | 0.25 |
+| Accuracy | 94.94% |
+| Precision | 88.58% |
+| Recall | 86.48% |
+| F1-Score | 87.52% |
+| ROC-AUC | 98.69% |
+| Train-Test F1 Gap | 0.0256 |
 
 ## Bootstrap 95% Confidence Intervals
 
 | Metric | Mean | Lower 95% | Upper 95% |
 |---|---:|---:|---:|
-| accuracy | 85.34% | 84.40% | 86.20% |
-| precision | 61.56% | 59.26% | 63.62% |
-| recall | 76.13% | 73.76% | 78.29% |
-| f1_score | 68.07% | 66.08% | 69.83% |
-| roc_auc | 88.46% | 87.40% | 89.51% |
+| accuracy | 94.95% | 94.37% | 95.42% |
+| precision | 88.64% | 86.86% | 90.30% |
+| recall | 86.47% | 84.60% | 88.29% |
+| f1_score | 87.54% | 86.06% | 88.78% |
+| roc_auc | 98.69% | 98.48% | 98.87% |
 
 ## Interpretation
 
-Hyperparameter tuning produced only marginal improvement, so diagnostics were used to confirm model stability. The results help show whether the model is reliable, whether overfitting is present, and whether the selected model generalizes beyond a single split.
+Diagnostics were used to check model reliability, generalization, and overfitting.
+
+A small train-test F1 gap indicates better generalization. A large gap indicates overfitting and should be discussed in the poster/report.
 
 ## Diagnostic Outputs
 

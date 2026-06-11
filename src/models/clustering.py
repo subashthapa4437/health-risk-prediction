@@ -46,7 +46,6 @@ Run:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
 
 import joblib
 import numpy as np
@@ -518,6 +517,11 @@ class LifestyleClusteringAnalyzer:
 
         cluster_names = {}
 
+        median_stress = cluster_profile["stress_level"].median()
+        median_sleep = cluster_profile["sleep_hours"].median()
+        median_active = cluster_profile["daily_active_minutes"].median()
+        median_sedentary = cluster_profile["sedentary_hours"].median()
+
         for _, row in cluster_profile.iterrows():
             cluster_id = int(row["cluster_id"])
 
@@ -527,16 +531,16 @@ class LifestyleClusteringAnalyzer:
             sedentary = row.get("sedentary_hours", 0)
             score = row.get("average_health_score", 0)
 
-            if score >= 75 and active >= cluster_profile["daily_active_minutes"].median():
+            if score >= 75 and active >= median_active:
                 name = "Active Healthy Lifestyle"
 
-            elif stress >= cluster_profile["stress_level"].median() and sedentary >= cluster_profile["sedentary_hours"].median():
+            elif stress >= median_stress and sedentary >= median_sedentary:
                 name = "Sedentary High-Stress Lifestyle"
 
-            elif sleep < cluster_profile["sleep_hours"].median():
+            elif sleep < median_sleep:
                 name = "Low-Sleep Lifestyle"
 
-            elif active < cluster_profile["daily_active_minutes"].median():
+            elif active < median_active:
                 name = "Low-Activity Lifestyle"
 
             else:
@@ -602,7 +606,7 @@ class LifestyleClusteringAnalyzer:
         assignments_df["cluster_name"] = assignments_df["cluster_id"].map(cluster_names)
         cluster_profile["cluster_name"] = cluster_profile["cluster_id"].map(cluster_names)
 
-        # Reorder key columns for Power BI readiness.
+        # Reorder key columns for dashboard readiness.
         output_columns = [
             "Id",
             "ActivityDate",
@@ -656,20 +660,25 @@ class LifestyleClusteringAnalyzer:
         Plot elbow curve using inertia.
         """
 
-        plt.figure(figsize=(8, 5))
+        plt.figure(figsize=(8, 5), facecolor="white")
         plt.plot(
             selection_df["k"],
             selection_df["inertia"],
             marker="o",
+            linewidth=2.5,
+            color="#2F4B7C",
         )
-        plt.title("K-Means Elbow Curve")
-        plt.xlabel("Number of Clusters (K)")
-        plt.ylabel("Inertia")
+        plt.title("K-Means Elbow Curve", fontsize=16, fontweight="bold")
+        plt.xlabel("Number of Clusters (K)", fontsize=12, fontweight="bold")
+        plt.ylabel("Inertia", fontsize=12, fontweight="bold")
+        plt.grid(True, linestyle="--", alpha=0.25)
         plt.tight_layout()
 
         plt.savefig(
             CLUSTER_FIGURE_DIR / "kmeans_elbow_curve.png",
             dpi=300,
+            bbox_inches="tight",
+            facecolor="white",
         )
 
         plt.close()
@@ -679,20 +688,25 @@ class LifestyleClusteringAnalyzer:
         Plot silhouette scores by K.
         """
 
-        plt.figure(figsize=(8, 5))
+        plt.figure(figsize=(8, 5), facecolor="white")
         plt.plot(
             selection_df["k"],
             selection_df["silhouette_score"],
             marker="o",
+            linewidth=2.5,
+            color="#E15759",
         )
-        plt.title("K-Means Silhouette Scores")
-        plt.xlabel("Number of Clusters (K)")
-        plt.ylabel("Silhouette Score")
+        plt.title("K-Means Silhouette Scores", fontsize=16, fontweight="bold")
+        plt.xlabel("Number of Clusters (K)", fontsize=12, fontweight="bold")
+        plt.ylabel("Silhouette Score", fontsize=12, fontweight="bold")
+        plt.grid(True, linestyle="--", alpha=0.25)
         plt.tight_layout()
 
         plt.savefig(
             CLUSTER_FIGURE_DIR / "kmeans_silhouette_scores.png",
             dpi=300,
+            bbox_inches="tight",
+            facecolor="white",
         )
 
         plt.close()
@@ -701,35 +715,182 @@ class LifestyleClusteringAnalyzer:
         self,
         scaled_features: np.ndarray,
         labels: np.ndarray,
+        cluster_profile: pd.DataFrame,
     ) -> None:
         """
         Plot clusters using PCA two-dimensional projection.
 
         PCA is only used for visualization, not for clustering itself.
+
+        Poster improvements:
+        - no yellow color
+        - meaningful cluster labels
+        - bold cluster colors
+        - centroid X markers
+        - explained variance in axis labels
         """
 
         pca = PCA(n_components=2, random_state=self.random_state)
-
         pca_features = pca.fit_transform(scaled_features)
 
-        plt.figure(figsize=(8, 6))
-        plt.scatter(
-            pca_features[:, 0],
-            pca_features[:, 1],
-            c=labels,
-            alpha=0.6,
+        explained_variance = pca.explained_variance_ratio_ * 100
+
+        plot_df = pd.DataFrame({
+            "pca_component_1": pca_features[:, 0],
+            "pca_component_2": pca_features[:, 1],
+            "cluster_id": labels,
+        })
+
+        cluster_name_map = (
+            cluster_profile[["cluster_id", "cluster_name"]]
+            .drop_duplicates()
+            .set_index("cluster_id")["cluster_name"]
+            .to_dict()
         )
-        plt.title("Lifestyle Clusters Visualized with PCA")
-        plt.xlabel("PCA Component 1")
-        plt.ylabel("PCA Component 2")
-        plt.tight_layout()
+
+        # Bold poster-friendly colors, no yellow.
+        cluster_colors = [
+            "#2F4B7C",  # deep blue
+            "#E15759",  # coral red
+            "#59A14F",  # green
+            "#8E7DBE",  # purple
+            "#F28E2B",  # orange
+            "#4E79A7",  # medium blue
+        ]
+
+        fig, ax = plt.subplots(figsize=(12, 8), facecolor="white")
+
+        unique_clusters = sorted(plot_df["cluster_id"].unique())
+
+        for index, cluster_id in enumerate(unique_clusters):
+            cluster_data = plot_df[plot_df["cluster_id"] == cluster_id]
+
+            cluster_name = cluster_name_map.get(
+                cluster_id,
+                f"Cluster {cluster_id}",
+            )
+
+            color = cluster_colors[index % len(cluster_colors)]
+
+            # Main points
+            ax.scatter(
+                cluster_data["pca_component_1"],
+                cluster_data["pca_component_2"],
+                s=75,
+                alpha=0.72,
+                color=color,
+                edgecolor="white",
+                linewidth=0.7,
+                label=cluster_name,
+            )
+
+            # Centroid
+            centroid_x = cluster_data["pca_component_1"].mean()
+            centroid_y = cluster_data["pca_component_2"].mean()
+
+            ax.scatter(
+                centroid_x,
+                centroid_y,
+                s=300,
+                color=color,
+                edgecolor="black",
+                linewidth=1.8,
+                marker="X",
+                zorder=5,
+            )
+
+            # Label centroid
+            label_text = str(cluster_name).replace(" Lifestyle", "\nLifestyle")
+
+            ax.text(
+                centroid_x,
+                centroid_y + 0.35,
+                label_text,
+                ha="center",
+                va="bottom",
+                fontsize=11,
+                fontweight="bold",
+                color="#222222",
+                bbox=dict(
+                    boxstyle="round,pad=0.35",
+                    facecolor="white",
+                    edgecolor="#BBBBBB",
+                    alpha=0.93,
+                ),
+                zorder=6,
+            )
+
+        ax.set_title(
+            "Lifestyle Clusters Visualized with PCA",
+            fontsize=23,
+            fontweight="bold",
+            pad=18,
+            color="#222222",
+        )
+
+        ax.set_xlabel(
+            f"PCA Component 1 ({explained_variance[0]:.1f}% variance)",
+            fontsize=14,
+            fontweight="bold",
+            color="#333333",
+        )
+
+        ax.set_ylabel(
+            f"PCA Component 2 ({explained_variance[1]:.1f}% variance)",
+            fontsize=14,
+            fontweight="bold",
+            color="#333333",
+        )
+
+        ax.grid(
+            True,
+            linestyle="--",
+            linewidth=0.8,
+            alpha=0.25,
+            color="#999999",
+        )
+
+        ax.spines["top"].set_visible(False)
+        ax.spines["right"].set_visible(False)
+        ax.spines["left"].set_color("#BBBBBB")
+        ax.spines["bottom"].set_color("#BBBBBB")
+
+        ax.tick_params(axis="both", labelsize=11, colors="#333333")
+
+        ax.legend(
+            title="Cluster Groups",
+            fontsize=10,
+            title_fontsize=11,
+            loc="best",
+            frameon=True,
+            facecolor="white",
+            edgecolor="#CCCCCC",
+        )
+
+        fig.text(
+            0.5,
+            0.01,
+            "Each point represents one user-day lifestyle pattern. PCA is used only to visualize K-Means clusters in two dimensions.",
+            ha="center",
+            fontsize=10,
+            style="italic",
+            color="#333333",
+        )
+
+        plt.tight_layout(rect=[0.02, 0.04, 0.98, 0.96])
+
+        output_path = CLUSTER_FIGURE_DIR / "lifestyle_cluster_pca_scatter.png"
 
         plt.savefig(
-            CLUSTER_FIGURE_DIR / "lifestyle_cluster_pca_scatter.png",
+            output_path,
             dpi=300,
+            bbox_inches="tight",
+            facecolor="white",
         )
 
         plt.close()
+
+        print(f"Labeled PCA cluster plot saved to: {output_path}")
 
     def plot_cluster_health_profile(
         self,
@@ -743,20 +904,51 @@ class LifestyleClusteringAnalyzer:
             print("Cluster health profile plot skipped.")
             return
 
-        plt.figure(figsize=(8, 5))
-        plt.bar(
-            cluster_profile["cluster_name"],
-            cluster_profile["average_health_score"],
+        plot_df = cluster_profile.sort_values("average_health_score", ascending=False)
+
+        colors = ["#2F4B7C", "#59A14F", "#E15759", "#8E7DBE", "#F28E2B"]
+
+        plt.figure(figsize=(10, 6), facecolor="white")
+
+        bars = plt.bar(
+            plot_df["cluster_name"],
+            plot_df["average_health_score"],
+            color=colors[:len(plot_df)],
+            edgecolor="#444444",
+            linewidth=0.8,
         )
-        plt.title("Average Health Score by Lifestyle Cluster")
-        plt.xlabel("Lifestyle Cluster")
-        plt.ylabel("Average Health Score")
-        plt.xticks(rotation=25, ha="right")
+
+        plt.title(
+            "Average Health Score by Lifestyle Cluster",
+            fontsize=18,
+            fontweight="bold",
+            pad=14,
+        )
+        plt.xlabel("Lifestyle Cluster", fontsize=12, fontweight="bold")
+        plt.ylabel("Average Health Score", fontsize=12, fontweight="bold")
+        plt.ylim(0, 100)
+        plt.xticks(rotation=20, ha="right")
+        plt.grid(axis="y", linestyle="--", alpha=0.25)
+
+        for bar in bars:
+            height = bar.get_height()
+            plt.text(
+                bar.get_x() + bar.get_width() / 2,
+                height + 1,
+                f"{height:.1f}",
+                ha="center",
+                va="bottom",
+                fontsize=10,
+                fontweight="bold",
+            )
+
         plt.tight_layout()
 
         plt.savefig(
             CLUSTER_FIGURE_DIR / "cluster_health_score_profile.png",
             dpi=300,
+            bbox_inches="tight",
+            facecolor="white",
         )
 
         plt.close()
@@ -848,8 +1040,9 @@ class LifestyleClusteringAnalyzer:
             file.write("## Recommendation\n\n")
             file.write(
                 "The cluster labels should be loaded into MySQL and later connected to "
-                "Power BI. This will allow dashboard users to compare health score, risk "
-                "rate, activity, sleep, stress, and symptom outcomes by lifestyle segment.\n"
+                "the dashboard. This will allow dashboard users to compare health score, "
+                "risk rate, activity, sleep, stress, and symptom outcomes by lifestyle "
+                "segment.\n"
             )
 
         print(f"Clustering interpretation summary saved to: {summary_path}")
@@ -881,6 +1074,7 @@ class LifestyleClusteringAnalyzer:
         print(f"Number of clustering records: {scaled_features.shape[0]}")
         print(f"Number of clustering features: {len(feature_columns)}")
         print("Features used:")
+
         for feature in feature_columns:
             print(f"- {feature}")
 
@@ -904,10 +1098,13 @@ class LifestyleClusteringAnalyzer:
 
         self.plot_elbow_curve(selection_df)
         self.plot_silhouette_scores(selection_df)
+
         self.plot_cluster_pca_scatter(
             scaled_features=scaled_features,
             labels=kmeans.labels_,
+            cluster_profile=cluster_profile,
         )
+
         self.plot_cluster_health_profile(cluster_profile)
 
         self.save_clustering_model(

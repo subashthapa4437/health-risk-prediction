@@ -1,27 +1,37 @@
 """
-Health Risk Model Tuning
-------------------------
+Final Health Risk Model Tuning
+------------------------------
 
-This module tunes all selected health-risk classification models.
+This module tunes the final health-risk classification models.
 
-Models included:
+This final version is designed to work with the refined final model file:
+
+    src/models/health_risk_model.py
+
+It uses:
+- Corrected SQL joined data through HealthRiskModelBuilder
+- Leakage-safe feature selection from HealthRiskModelBuilder
+- Final feature engineering from HealthRiskModelBuilder
+- Validation-based threshold selection
+- RandomizedSearchCV
+- Overfitting-aware model selection
+- Final tuned predictions and reports
+
+Models tuned:
 - Logistic Regression
 - Decision Tree
 - Random Forest
 - Gradient Boosting
 - AdaBoost
 
-This version uses:
-- Feature Engineering v2 from health_risk_model.py
-- Faster cross-validation with 2 folds
-- Balanced threshold selection
-- Threshold policy comparison for every model
-
 Run from project root:
     python -m src.models.health_risk_tuning
 """
 
+from __future__ import annotations
+
 from pathlib import Path
+from typing import Any
 import warnings
 
 import numpy as np
@@ -33,20 +43,20 @@ import matplotlib.pyplot as plt
 
 from sklearn.base import clone
 from sklearn.ensemble import (
-    RandomForestClassifier,
-    GradientBoostingClassifier,
     AdaBoostClassifier,
+    GradientBoostingClassifier,
+    RandomForestClassifier,
 )
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (
     accuracy_score,
+    classification_report,
+    confusion_matrix,
+    f1_score,
     precision_score,
     recall_score,
-    f1_score,
     roc_auc_score,
     roc_curve,
-    confusion_matrix,
-    classification_report,
 )
 from sklearn.model_selection import (
     RandomizedSearchCV,
@@ -58,13 +68,18 @@ from sklearn.tree import DecisionTreeClassifier
 
 import joblib
 
+from src.config import ROOT_DIR
 from src.models.health_risk_model import HealthRiskModelBuilder
 
 
 warnings.filterwarnings("ignore")
 
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
+# ============================================================
+# PATH SETTINGS
+# ============================================================
+
+PROJECT_ROOT = Path(ROOT_DIR)
 
 TUNING_REPORT_DIR = PROJECT_ROOT / "reports" / "model_tuning"
 TUNING_FIGURE_DIR = PROJECT_ROOT / "reports" / "figures" / "model_tuning"
@@ -75,9 +90,13 @@ TUNING_FIGURE_DIR.mkdir(parents=True, exist_ok=True)
 MODEL_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
 
+# ============================================================
+# FINAL MODEL TUNER
+# ============================================================
+
 class HealthRiskModelTuner:
     """
-    Tunes all health-risk classification models.
+    Final tuner for health-risk classification models.
     """
 
     def __init__(self, random_state: int = 42, n_iter: int = 25):
@@ -86,59 +105,68 @@ class HealthRiskModelTuner:
 
         self.builder = HealthRiskModelBuilder(random_state=random_state)
 
-        self.X_train = None
-        self.X_test = None
-        self.y_train = None
-        self.y_test = None
+        self.X_train: pd.DataFrame | None = None
+        self.X_test: pd.DataFrame | None = None
+        self.y_train: pd.Series | None = None
+        self.y_test: pd.Series | None = None
 
-        self.tuning_results = []
-        self.tuned_models = {}
-        self.threshold_tables = {}
+        self.tuning_results: list[dict[str, Any]] = []
+        self.tuned_models: dict[str, Pipeline] = {}
+        self.threshold_tables: dict[str, pd.DataFrame] = {}
 
-        self.best_model_name = None
-        self.best_model = None
-        self.best_threshold = 0.50
-        self.best_result = None
+        self.best_model_name: str | None = None
+        self.best_model: Pipeline | None = None
+        self.best_threshold: float = 0.50
+        self.best_result: dict[str, Any] | None = None
 
-    # ------------------------------------------------------------------
-    # Data preparation
-    # ------------------------------------------------------------------
+    # ========================================================
+    # DATA PREPARATION
+    # ========================================================
 
-    def load_data(self):
+    def load_data(self) -> None:
         """
-        Load prepared training and test data from the main model builder.
+        Load final modeling data using the refined HealthRiskModelBuilder.
+
+        The builder handles:
+        - corrected SQL join
+        - CSV fallback if SQL fails
+        - target creation
+        - final feature engineering
+        - leakage-safe feature selection
+        - train/test split
         """
 
-        print("\nLoading prepared health-risk data...")
+        print("\nLoading final prepared data for tuning...")
 
         self.builder.load_data()
+
         self.X_train, self.X_test, self.y_train, self.y_test = self.builder.prepare_data()
 
-        print("\nData ready for tuning.")
+        print("\nData ready for final tuning.")
         print(f"Training records : {len(self.X_train):,}")
         print(f"Test records     : {len(self.X_test):,}")
         print(f"Selected features: {len(self.builder.feature_columns)}")
 
         print("\nTraining target distribution:")
-        print(self.y_train.value_counts())
+        print(self.y_train.value_counts().sort_index())
 
         print("\nTest target distribution:")
-        print(self.y_test.value_counts())
+        print(self.y_test.value_counts().sort_index())
 
-    # ------------------------------------------------------------------
-    # Models and parameters
-    # ------------------------------------------------------------------
+    # ========================================================
+    # MODEL DEFINITIONS
+    # ========================================================
 
-    def get_base_models(self):
+    def get_base_models(self) -> dict[str, Pipeline]:
         """
-        Build all model pipelines.
+        Build base model pipelines using the final builder preprocessor.
         """
 
         preprocessor = self.builder.build_preprocessor(self.X_train)
 
-        models = {
+        model_definitions = {
             "Logistic Regression": LogisticRegression(
-                max_iter=4000,
+                max_iter=5000,
                 random_state=self.random_state,
             ),
 
@@ -162,7 +190,7 @@ class HealthRiskModelTuner:
 
         pipelines = {}
 
-        for model_name, model in models.items():
+        for model_name, model in model_definitions.items():
             pipelines[model_name] = Pipeline(
                 steps=[
                     ("preprocessor", preprocessor),
@@ -172,9 +200,11 @@ class HealthRiskModelTuner:
 
         return pipelines
 
-    def get_param_grids(self):
+    def get_param_grids(self) -> dict[str, Any]:
         """
-        Hyperparameter search spaces.
+        Final tuning search spaces.
+
+        These ranges are controlled to avoid overly complex models.
         """
 
         return {
@@ -182,70 +212,46 @@ class HealthRiskModelTuner:
                 {
                     "model__penalty": ["l2"],
                     "model__solver": ["lbfgs", "liblinear"],
-                    "model__C": [
-                        0.01,
-                        0.05,
-                        0.1,
-                        0.3,
-                        0.5,
-                        1,
-                        2,
-                        5,
-                        10,
-                        20,
-                        50,
-                    ],
+                    "model__C": [0.01, 0.05, 0.1, 0.3, 0.5, 1, 2, 5, 10],
                     "model__class_weight": [
                         None,
                         "balanced",
                         {0: 1, 1: 2},
                         {0: 1, 1: 3},
-                        {0: 1, 1: 4},
                     ],
-                    "model__max_iter": [4000],
+                    "model__max_iter": [5000],
                 },
                 {
                     "model__penalty": ["l1"],
                     "model__solver": ["liblinear"],
-                    "model__C": [
-                        0.01,
-                        0.05,
-                        0.1,
-                        0.3,
-                        0.5,
-                        1,
-                        2,
-                        5,
-                        10,
-                    ],
+                    "model__C": [0.01, 0.05, 0.1, 0.3, 0.5, 1, 2, 5],
                     "model__class_weight": [
                         None,
                         "balanced",
                         {0: 1, 1: 2},
                         {0: 1, 1: 3},
                     ],
-                    "model__max_iter": [4000],
+                    "model__max_iter": [5000],
                 },
             ],
 
             "Decision Tree": {
-                "model__max_depth": [3, 4, 5, 6, 8, 10, 12, None],
-                "model__min_samples_leaf": [5, 10, 15, 20, 30, 40, 60],
-                "model__min_samples_split": [10, 20, 30, 40, 60, 80],
+                "model__max_depth": [3, 4, 5, 6, 7, 8, 10],
+                "model__min_samples_leaf": [10, 15, 20, 25, 30, 40, 60],
+                "model__min_samples_split": [20, 30, 40, 50, 60, 80, 100],
                 "model__class_weight": [
                     None,
                     "balanced",
                     {0: 1, 1: 2},
                     {0: 1, 1: 3},
-                    {0: 1, 1: 4},
                 ],
             },
 
             "Random Forest": {
-                "model__n_estimators": [100, 150, 200, 250, 300],
-                "model__max_depth": [5, 6, 8, 10, 12, None],
-                "model__min_samples_leaf": [2, 5, 8, 10, 15, 20],
-                "model__min_samples_split": [5, 10, 20, 30, 40],
+                "model__n_estimators": [150, 200, 250, 300],
+                "model__max_depth": [6, 8, 10, 12, 14],
+                "model__min_samples_leaf": [3, 5, 8, 10, 15],
+                "model__min_samples_split": [10, 20, 30, 40, 60],
                 "model__max_features": ["sqrt", "log2"],
                 "model__class_weight": [
                     None,
@@ -257,20 +263,20 @@ class HealthRiskModelTuner:
             },
 
             "Gradient Boosting": {
-                "model__n_estimators": [80, 100, 150, 200, 250],
+                "model__n_estimators": [80, 100, 120, 150, 180, 220],
                 "model__learning_rate": [0.01, 0.03, 0.05, 0.08, 0.1],
-                "model__max_depth": [1, 2, 3, 4],
+                "model__max_depth": [1, 2, 3],
                 "model__min_samples_leaf": [5, 10, 15, 20, 30],
-                "model__subsample": [0.7, 0.8, 0.9, 1.0],
+                "model__subsample": [0.75, 0.85, 0.95, 1.0],
             },
 
             "AdaBoost": {
-                "model__n_estimators": [50, 80, 100, 150, 200, 250],
-                "model__learning_rate": [0.01, 0.03, 0.05, 0.08, 0.1, 0.3, 0.5],
+                "model__n_estimators": [50, 80, 100, 120, 150, 200],
+                "model__learning_rate": [0.01, 0.03, 0.05, 0.08, 0.1, 0.2, 0.3],
             },
         }
 
-    def grid_size(self, param_grid):
+    def grid_size(self, param_grid: Any) -> int:
         """
         Count total parameter combinations.
         """
@@ -295,13 +301,13 @@ class HealthRiskModelTuner:
 
         return total
 
-    # ------------------------------------------------------------------
-    # Evaluation helpers
-    # ------------------------------------------------------------------
+    # ========================================================
+    # EVALUATION HELPERS
+    # ========================================================
 
-    def get_probability(self, model, X):
+    def get_probability(self, model, X: pd.DataFrame) -> np.ndarray:
         """
-        Get predicted probability for the high-risk class.
+        Get predicted probability for high-risk class.
         """
 
         if hasattr(model, "predict_proba"):
@@ -314,7 +320,12 @@ class HealthRiskModelTuner:
 
         return model.predict(X)
 
-    def evaluate_predictions(self, y_true, y_prob, threshold: float) -> dict:
+    def evaluate_predictions(
+        self,
+        y_true: pd.Series,
+        y_prob: np.ndarray,
+        threshold: float,
+    ) -> dict[str, float]:
         """
         Evaluate predictions at one threshold.
         """
@@ -322,9 +333,9 @@ class HealthRiskModelTuner:
         y_pred = (y_prob >= threshold).astype(int)
 
         try:
-            roc_auc = roc_auc_score(y_true, y_prob)
+            auc_value = roc_auc_score(y_true, y_prob)
         except Exception:
-            roc_auc = np.nan
+            auc_value = np.nan
 
         return {
             "threshold": threshold,
@@ -332,28 +343,54 @@ class HealthRiskModelTuner:
             "precision": precision_score(y_true, y_pred, zero_division=0),
             "recall": recall_score(y_true, y_pred, zero_division=0),
             "f1_score": f1_score(y_true, y_pred, zero_division=0),
-            "roc_auc": roc_auc,
+            "roc_auc": auc_value,
         }
 
-    def balanced_score(self, result: dict) -> float:
+    def balanced_score(self, result: dict[str, float]) -> float:
         """
-        Balanced score used for threshold and model selection.
+        Balanced score for threshold selection.
 
-        This keeps accuracy important but also rewards F1, recall, and ROC-AUC.
+        This prevents the threshold from being selected using accuracy alone.
         """
 
         roc_auc = 0 if np.isnan(result["roc_auc"]) else result["roc_auc"]
 
         return (
-            0.40 * result["accuracy"]
+            0.30 * result["accuracy"]
             + 0.30 * result["f1_score"]
-            + 0.15 * result["recall"]
+            + 0.25 * result["recall"]
             + 0.15 * roc_auc
         )
 
-    def find_best_threshold(self, y_true, y_prob):
+    def final_model_selection_score(self, result: dict[str, float]) -> float:
         """
-        Select best threshold using balanced score on validation data.
+        Final model selection score.
+
+        Includes a small penalty for train-test F1 gap to reduce overfitting.
+        """
+
+        roc_auc = 0 if np.isnan(result["test_roc_auc"]) else result["test_roc_auc"]
+        f1_gap = abs(result["train_test_f1_gap"])
+
+        base_score = (
+            0.25 * result["test_accuracy"]
+            + 0.30 * result["test_f1"]
+            + 0.25 * result["test_recall"]
+            + 0.15 * roc_auc
+            + 0.05 * result["test_precision"]
+        )
+
+        overfit_penalty = 0.20 * f1_gap
+
+        return base_score - overfit_penalty
+
+    def find_best_threshold(
+        self,
+        y_true: pd.Series,
+        y_prob: np.ndarray,
+    ) -> tuple[float, pd.DataFrame]:
+        """
+        Select threshold using validation data.
         """
 
         rows = []
@@ -362,20 +399,26 @@ class HealthRiskModelTuner:
             result = self.evaluate_predictions(
                 y_true=y_true,
                 y_prob=y_prob,
-                threshold=threshold,
+                threshold=float(threshold),
             )
 
             result["balanced_score"] = self.balanced_score(result)
             rows.append(result)
 
         threshold_df = pd.DataFrame(rows)
+
         best_row = threshold_df.loc[threshold_df["balanced_score"].idxmax()]
 
         return float(best_row["threshold"]), threshold_df
 
-    def compare_threshold_policies(self, y_true, y_prob, model_name):
+    def compare_threshold_policies(
+        self,
+        y_true: pd.Series,
+        y_prob: np.ndarray,
+        model_name: str,
+    ) -> pd.DataFrame:
         """
-        Compare threshold policies on test data.
+        Compare different threshold policies for one model.
         """
 
         rows = []
@@ -384,7 +427,7 @@ class HealthRiskModelTuner:
             result = self.evaluate_predictions(
                 y_true=y_true,
                 y_prob=y_prob,
-                threshold=threshold,
+                threshold=float(threshold),
             )
 
             result["balanced_score"] = self.balanced_score(result)
@@ -432,22 +475,24 @@ class HealthRiskModelTuner:
 
     def get_search_scoring(self, model_name: str) -> str:
         """
-        Choose tuning scoring metric.
+        Choose RandomizedSearchCV scoring metric.
         """
 
-        if model_name == "Logistic Regression":
-            return "f1"
-
-        if model_name in ["Decision Tree", "Random Forest"]:
+        if model_name in ["Logistic Regression", "Decision Tree", "Random Forest"]:
             return "f1"
 
         return "roc_auc"
 
-    # ------------------------------------------------------------------
-    # Tuning
-    # ------------------------------------------------------------------
+    # ========================================================
+    # TUNING
+    # ========================================================
 
-    def tune_single_model(self, model_name: str, pipeline, param_grid):
+    def tune_single_model(
+        self,
+        model_name: str,
+        pipeline: Pipeline,
+        param_grid: Any,
+    ) -> tuple[dict[str, Any], Pipeline]:
         """
         Tune one model.
         """
@@ -550,9 +595,10 @@ class HealthRiskModelTuner:
             "test_roc_auc": test_result["roc_auc"],
 
             "train_test_f1_gap": train_result["f1_score"] - test_result["f1_score"],
-            "model_selection_score": self.balanced_score(test_result),
             "best_params": search.best_params_,
         }
+
+        result["model_selection_score"] = self.final_model_selection_score(result)
 
         print("\nBest parameters:")
         print(search.best_params_)
@@ -566,6 +612,8 @@ class HealthRiskModelTuner:
         print(f"Recall   : {test_result['recall'] * 100:.2f}%")
         print(f"F1-Score : {test_result['f1_score'] * 100:.2f}%")
         print(f"ROC-AUC  : {test_result['roc_auc'] * 100:.2f}%")
+        print(f"F1 Gap   : {result['train_test_f1_gap']:.4f}")
+        print(f"Selection Score: {result['model_selection_score']:.4f}")
 
         print("\nThreshold policy comparison:")
         print(threshold_policy_df.to_string(index=False))
@@ -574,7 +622,7 @@ class HealthRiskModelTuner:
 
         return result, final_model
 
-    def tune_all_models(self):
+    def tune_all_models(self) -> pd.DataFrame:
         """
         Tune all models.
         """
@@ -608,7 +656,7 @@ class HealthRiskModelTuner:
         results_df = results_df.sort_values(
             "model_selection_score",
             ascending=False,
-        )
+        ).reset_index(drop=True)
 
         output_file = TUNING_REPORT_DIR / "tuned_health_risk_model_comparison.csv"
         results_df.to_csv(output_file, index=False)
@@ -622,7 +670,7 @@ class HealthRiskModelTuner:
         self.best_model = tuned_models[self.best_model_name]
 
         print("\n" + "=" * 80)
-        print("BEST TUNED MODEL")
+        print("BEST FINAL TUNED MODEL")
         print("=" * 80)
         print(f"Model     : {self.best_model_name}")
         print(f"Threshold : {self.best_threshold:.2f}")
@@ -631,25 +679,24 @@ class HealthRiskModelTuner:
         print(f"Recall    : {self.best_result['test_recall'] * 100:.2f}%")
         print(f"F1-Score  : {self.best_result['test_f1'] * 100:.2f}%")
         print(f"ROC-AUC   : {self.best_result['test_roc_auc'] * 100:.2f}%")
+        print(f"F1 Gap    : {self.best_result['train_test_f1_gap']:.4f}")
+        print(f"Selection : {self.best_result['model_selection_score']:.4f}")
         print("=" * 80)
 
         print(f"\nSaved tuned model comparison: {output_file}")
 
         return results_df
 
-    # ------------------------------------------------------------------
-    # Charts
-    # ------------------------------------------------------------------
+    # ========================================================
+    # CHARTS
+    # ========================================================
 
-    def plot_tuned_model_comparison(self, results_df: pd.DataFrame):
+    def plot_tuned_model_comparison(self, results_df: pd.DataFrame) -> None:
         """
-        Plot tuned model metric comparison.
+        Plot tuned model comparison across major metrics.
         """
 
-        df = results_df.copy().sort_values(
-            "model_selection_score",
-            ascending=False,
-        )
+        df = results_df.copy().sort_values("model_selection_score", ascending=False)
 
         metrics = [
             "test_accuracy",
@@ -670,25 +717,39 @@ class HealthRiskModelTuner:
         x = np.arange(len(df))
         width = 0.15
 
-        plt.figure(figsize=(13, 6))
+        plt.figure(figsize=(14, 7))
 
         for i, metric in enumerate(metrics):
-            plt.bar(
+            bars = plt.bar(
                 x + i * width,
                 df[metric] * 100,
                 width,
                 label=labels[i],
             )
 
-        plt.title("Tuned Health Risk Model Comparison", fontsize=16, fontweight="bold")
+            for bar in bars:
+                height = bar.get_height()
+
+                plt.text(
+                    bar.get_x() + bar.get_width() / 2,
+                    height + 1,
+                    f"{height:.1f}",
+                    ha="center",
+                    va="bottom",
+                    fontsize=8,
+                    fontweight="bold",
+                    rotation=0,
+                )
+
+        plt.title("Final Tuned Health Risk Model Comparison", fontsize=17, fontweight="bold")
         plt.ylabel("Score (%)", fontsize=12)
         plt.xticks(
             x + width * 2,
             df["model_name"],
-            rotation=25,
+            rotation=20,
             ha="right",
         )
-        plt.ylim(0, 105)
+        plt.ylim(0, 115)
         plt.legend()
         plt.grid(axis="y", alpha=0.3)
         plt.tight_layout()
@@ -703,20 +764,17 @@ class HealthRiskModelTuner:
         print(f"Saved: {output_path}")
         print(f"Saved: {poster_path}")
 
-    def plot_train_test_f1_comparison(self, results_df: pd.DataFrame):
+    def plot_train_test_f1_comparison(self, results_df: pd.DataFrame) -> None:
         """
-        Plot train and test F1-score comparison.
+        Plot train vs test F1-score.
         """
 
-        df = results_df.copy().sort_values(
-            "model_selection_score",
-            ascending=False,
-        )
+        df = results_df.copy().sort_values("model_selection_score", ascending=False)
 
         x = np.arange(len(df))
         width = 0.35
 
-        plt.figure(figsize=(10, 6))
+        plt.figure(figsize=(11, 6))
 
         train_bars = plt.bar(
             x - width / 2,
@@ -732,24 +790,26 @@ class HealthRiskModelTuner:
             label="Test F1",
         )
 
-        plt.title("Train vs Test F1-Score", fontsize=16, fontweight="bold")
+        plt.title("Final Tuned Models: Train vs Test F1-Score", fontsize=16, fontweight="bold")
         plt.ylabel("F1-Score (%)", fontsize=12)
-        plt.xticks(x, df["model_name"], rotation=25, ha="right")
-        plt.ylim(0, 105)
+        plt.xticks(x, df["model_name"], rotation=20, ha="right")
+        plt.ylim(0, 115)
         plt.legend()
         plt.grid(axis="y", alpha=0.3)
 
         for bars in [train_bars, test_bars]:
             for bar in bars:
                 height = bar.get_height()
+
                 plt.text(
                     bar.get_x() + bar.get_width() / 2,
                     height + 1,
-                    f"{height:.1f}%",
+                    f"{height:.1f}",
                     ha="center",
                     va="bottom",
                     fontsize=9,
                     fontweight="bold",
+                    rotation=0,
                 )
 
         plt.tight_layout()
@@ -764,7 +824,7 @@ class HealthRiskModelTuner:
         print(f"Saved: {output_path}")
         print(f"Saved: {poster_path}")
 
-    def plot_roc_curve_comparison(self):
+    def plot_roc_curve_comparison(self) -> None:
         """
         Plot ROC curves for tuned models.
         """
@@ -789,7 +849,7 @@ class HealthRiskModelTuner:
 
         plt.plot([0, 1], [0, 1], linestyle="--", linewidth=1)
 
-        plt.title("Tuned ROC Curve Comparison", fontsize=16, fontweight="bold")
+        plt.title("Final Tuned ROC Curve Comparison", fontsize=16, fontweight="bold")
         plt.xlabel("False Positive Rate", fontsize=12)
         plt.ylabel("True Positive Rate", fontsize=12)
         plt.legend()
@@ -806,7 +866,7 @@ class HealthRiskModelTuner:
         print(f"Saved: {output_path}")
         print(f"Saved: {poster_path}")
 
-    def plot_best_threshold_curve(self):
+    def plot_best_threshold_curve(self) -> None:
         """
         Plot threshold curve for best tuned model.
         """
@@ -872,7 +932,7 @@ class HealthRiskModelTuner:
         print(f"Saved: {output_path}")
         print(f"Saved: {poster_path}")
 
-    def plot_best_confusion_matrix(self):
+    def plot_best_confusion_matrix(self) -> None:
         """
         Plot confusion matrix for best tuned model.
         """
@@ -886,6 +946,7 @@ class HealthRiskModelTuner:
         correct = matrix[0, 0] + matrix[1, 1]
         wrong = matrix[0, 1] + matrix[1, 0]
         accuracy = correct / total
+
         percentages = matrix / total * 100
 
         labels = ["Not High Risk", "High Risk"]
@@ -894,7 +955,7 @@ class HealthRiskModelTuner:
         image = ax.imshow(matrix, cmap="viridis")
 
         ax.set_title(
-            f"Tuned Confusion Matrix - {self.best_model_name}\n"
+            f"Final Tuned Confusion Matrix - {self.best_model_name}\n"
             f"Accuracy: {accuracy * 100:.2f}% | Errors: {wrong:,} / {total:,}",
             fontsize=16,
             fontweight="bold",
@@ -945,9 +1006,9 @@ class HealthRiskModelTuner:
         print(f"Saved: {output_path}")
         print(f"Saved: {poster_path}")
 
-    def plot_best_feature_importance(self):
+    def plot_best_feature_importance(self) -> None:
         """
-        Plot feature importance for best tuned model.
+        Plot feature importance or coefficient importance for best tuned model.
         """
 
         estimator = self.best_model.named_steps["model"]
@@ -970,6 +1031,7 @@ class HealthRiskModelTuner:
         if hasattr(estimator, "feature_importances_"):
             importance_values = estimator.feature_importances_
             importance_label = "Feature Importance"
+            importance_type = "feature_importance"
         else:
             coef_values = estimator.coef_
 
@@ -978,13 +1040,16 @@ class HealthRiskModelTuner:
 
             importance_values = np.abs(coef_values)
             importance_label = "Absolute Coefficient Importance"
+            importance_type = "absolute_coefficient"
 
         length = min(len(feature_names), len(importance_values))
 
         importance_df = pd.DataFrame(
             {
-                "feature": feature_names[:length],
+                "feature_name": feature_names[:length],
                 "importance": importance_values[:length],
+                "importance_type": importance_type,
+                "model_name": self.best_model_name,
             }
         ).sort_values("importance", ascending=False)
 
@@ -994,10 +1059,10 @@ class HealthRiskModelTuner:
         top_features = importance_df.head(15).sort_values("importance", ascending=True)
 
         plt.figure(figsize=(10, 8))
-        bars = plt.barh(top_features["feature"], top_features["importance"])
+        bars = plt.barh(top_features["feature_name"], top_features["importance"])
 
         plt.title(
-            f"Top Health Risk Predictors - {self.best_model_name}",
+            f"Top Tuned Health Risk Predictors - {self.best_model_name}",
             fontsize=15,
             fontweight="bold",
         )
@@ -1007,6 +1072,7 @@ class HealthRiskModelTuner:
 
         for bar in bars:
             width = bar.get_width()
+
             plt.text(
                 width,
                 bar.get_y() + bar.get_height() / 2,
@@ -1028,13 +1094,13 @@ class HealthRiskModelTuner:
         print(f"Saved: {output_path}")
         print(f"Saved: {poster_path}")
 
-    # ------------------------------------------------------------------
-    # Save outputs
-    # ------------------------------------------------------------------
+    # ========================================================
+    # SAVE OUTPUTS
+    # ========================================================
 
-    def save_best_model_and_predictions(self):
+    def save_best_model_and_predictions(self) -> None:
         """
-        Save best model and prediction results.
+        Save best tuned model and prediction results.
         """
 
         model_path = MODEL_OUTPUT_DIR / "best_tuned_health_risk_model.joblib"
@@ -1046,7 +1112,9 @@ class HealthRiskModelTuner:
                 "model_name": self.best_model_name,
                 "feature_columns": self.builder.feature_columns,
                 "target_type": "current_health_risk",
-                "tuning_mode": "all_models_balanced_threshold",
+                "tuning_mode": "final_refined_sql_joined_data",
+                "leakage_removed": True,
+                "overfit_penalty_used": True,
             },
             model_path,
         )
@@ -1077,20 +1145,53 @@ class HealthRiskModelTuner:
         )
 
         report_df = pd.DataFrame(report).transpose()
+
         report_file = TUNING_REPORT_DIR / "classification_report_best_tuned_model.csv"
         report_df.to_csv(report_file)
 
         print(f"Saved classification report: {report_file}")
 
-    def create_summary_report(self, results_df: pd.DataFrame):
+    def create_summary_report(self, results_df: pd.DataFrame) -> None:
         """
-        Create markdown summary.
+        Create markdown tuning summary.
         """
 
         best = results_df.iloc[0]
 
         summary = f"""
-# Tuned Health Risk Model Summary
+# Final Tuned Health Risk Model Summary
+
+## Data Source
+
+The tuned model uses the final refined health-risk modeling pipeline from
+`health_risk_model.py`.
+
+The model data comes from the corrected SQL join across:
+
+- hourly_behavior
+- dates
+- hours
+- daily_health_context
+- weather_context
+
+The corrected join uses `date_key` and `hour_key`. Weather is joined by
+`date_key` because the weather table does not contain `hour_key`.
+
+## Leakage Control
+
+The tuning pipeline uses the same leakage-safe feature selection as the final
+main model. Direct outcome and target fields are excluded from model features,
+including:
+
+- health_score
+- health_risk_binary
+- health_risk_level
+- headache
+- fatigue
+- mild_illness
+- prediction columns
+- ID columns
+- raw date/hour keys
 
 ## Models Tuned
 
@@ -1104,8 +1205,8 @@ class HealthRiskModelTuner:
 
 - RandomizedSearchCV iterations per model: {self.n_iter}
 - Cross-validation folds: 2
-- Threshold selection: balanced score
-- Main model selection: balanced score
+- Threshold selection: validation-based balanced score
+- Final model selection: performance score with train-test F1 gap penalty
 
 ## Best Tuned Model
 
@@ -1119,19 +1220,27 @@ Best model: **{best["model_name"]}**
 | Recall | {best["test_recall"] * 100:.2f}% |
 | F1-Score | {best["test_f1"] * 100:.2f}% |
 | ROC-AUC | {best["test_roc_auc"] * 100:.2f}% |
+| Train-Test F1 Gap | {best["train_test_f1_gap"]:.4f} |
+| Selection Score | {best["model_selection_score"]:.4f} |
 
-## Feature Groups
+## Feature Groups Used
 
 - Activity features
+- Rolling and lag activity features
 - Sleep features
 - Sedentary behavior features
-- Stress and screen-time features
+- Screen-time features
+- Stress features
 - Weather context features
 - Time-based features
-- User baseline features
-- Hourly lag features
-- Daily trend features
-- Interaction and ratio-based features
+- Ratio and interaction features
+
+## Interpretation Note
+
+If the tuned model still performs very highly after leakage removal, the result
+suggests that the corrected joined SQL dataset contains strong predictors of
+health-risk behavior. The train-test F1 gap should be reviewed to check whether
+the model is generalizing well or overfitting.
 """
 
         summary_path = TUNING_REPORT_DIR / "tuned_health_risk_model_summary.md"
@@ -1139,9 +1248,9 @@ Best model: **{best["model_name"]}**
 
         print(f"Saved summary: {summary_path}")
 
-    def print_final_summary(self, results_df: pd.DataFrame):
+    def print_final_summary(self, results_df: pd.DataFrame) -> None:
         """
-        Print final model summary.
+        Print final tuning summary.
         """
 
         best = results_df.iloc[0]
@@ -1158,35 +1267,37 @@ Best model: **{best["model_name"]}**
         print(f"Recall    : {best['test_recall'] * 100:.2f}%")
         print(f"F1-Score  : {best['test_f1'] * 100:.2f}%")
         print(f"ROC-AUC   : {best['test_roc_auc'] * 100:.2f}%")
+        print(f"F1 Gap    : {best['train_test_f1_gap']:.4f}")
+        print(f"Selection : {best['model_selection_score']:.4f}")
 
         print("\nFull Tuned Model Comparison:")
-        print(
-            results_df[
-                [
-                    "model_name",
-                    "best_threshold",
-                    "test_accuracy",
-                    "test_precision",
-                    "test_recall",
-                    "test_f1",
-                    "test_roc_auc",
-                    "train_test_f1_gap",
-                ]
-            ].to_string(index=False)
-        )
+
+        display_columns = [
+            "model_name",
+            "best_threshold",
+            "test_accuracy",
+            "test_precision",
+            "test_recall",
+            "test_f1",
+            "test_roc_auc",
+            "train_test_f1_gap",
+            "model_selection_score",
+        ]
+
+        print(results_df[display_columns].to_string(index=False))
 
         print("=" * 80 + "\n")
 
-    # ------------------------------------------------------------------
-    # Main workflow
-    # ------------------------------------------------------------------
+    # ========================================================
+    # MAIN WORKFLOW
+    # ========================================================
 
-    def run(self):
+    def run(self) -> pd.DataFrame:
         """
-        Run full tuning workflow.
+        Run full final tuning workflow.
         """
 
-        print("\nStarting Full Health Risk Model Tuning...\n")
+        print("\nStarting final refined health-risk model tuning...\n")
 
         self.load_data()
 
@@ -1203,9 +1314,23 @@ Best model: **{best["model_name"]}**
         self.create_summary_report(results_df)
         self.print_final_summary(results_df)
 
-        print("Full health risk model tuning completed successfully.")
+        print("Final refined health-risk model tuning completed successfully.")
+
+        return results_df
+
+
+# ============================================================
+# SCRIPT ENTRY POINT
+# ============================================================
+
+def main() -> None:
+    """
+    Run final tuning workflow.
+    """
+
+    tuner = HealthRiskModelTuner()
+    tuner.run()
 
 
 if __name__ == "__main__":
-    tuner = HealthRiskModelTuner()
-    tuner.run()
+    main()

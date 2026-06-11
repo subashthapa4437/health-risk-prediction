@@ -12,10 +12,11 @@ Why this file is needed:
 
 This loader imports outputs from:
 1. Health risk prediction model
-2. Multi-output health outcome model
-3. Time-series analysis
-4. Lifestyle clustering
-5. Behavioral anomaly detection
+2. Tuned health risk prediction model
+3. Multi-output health outcome model
+4. Time-series analysis
+5. Lifestyle clustering
+6. Behavioral anomaly detection
 
 Run:
     python -m src.database.model_output_loader
@@ -49,6 +50,7 @@ RECREATE_OUTPUT_TABLES = True
 REPORTS_DIR = ROOT_DIR / "reports"
 
 MODEL_REPORT_DIR = REPORTS_DIR / "models"
+TUNING_REPORT_DIR = REPORTS_DIR / "model_tuning"
 TIME_SERIES_REPORT_DIR = REPORTS_DIR / "time_series"
 CLUSTER_REPORT_DIR = REPORTS_DIR / "clustering"
 ANOMALY_REPORT_DIR = REPORTS_DIR / "anomalies"
@@ -57,6 +59,9 @@ ANOMALY_REPORT_DIR = REPORTS_DIR / "anomalies"
 # Model outputs
 HEALTH_RISK_PREDICTIONS_PATH = MODEL_REPORT_DIR / "health_risk_predictions.csv"
 HEALTH_RISK_MODEL_COMPARISON_PATH = MODEL_REPORT_DIR / "health_risk_model_comparison.csv"
+
+# Tuned model output
+TUNED_MODEL_COMPARISON_PATH = TUNING_REPORT_DIR / "tuned_health_risk_model_comparison.csv"
 
 MULTI_OUTPUT_PREDICTIONS_PATH = MODEL_REPORT_DIR / "multi_output_predictions.csv"
 MULTI_OUTPUT_MODEL_COMPARISON_PATH = MODEL_REPORT_DIR / "multi_output_model_comparison.csv"
@@ -760,12 +765,51 @@ def prepare_model_comparison_dataframe(
 ) -> pd.DataFrame:
     """
     Standardize model comparison files into one schema.
+
+    Fix:
+    Some CSV files save columns as:
+        accuracy, precision, recall, f1_score
+
+    But MySQL table expects:
+        test_accuracy, test_precision, test_recall, test_f1
+
+    This function maps them correctly before loading.
     """
 
     df = df.copy()
 
+    df = rename_columns_if_present(
+        df,
+        {
+            # Main health risk model output
+            "accuracy": "test_accuracy",
+            "precision": "test_precision",
+            "recall": "test_recall",
+            "f1_score": "test_f1",
+
+            # Tuned model output
+            "test_f1_score": "test_f1",
+            "test_roc_auc": "roc_auc",
+
+            # Training / diagnostics if available
+            "train_f1_score": "train_f1",
+            "train_test_gap": "train_test_f1_gap",
+            "f1_gap": "train_test_f1_gap",
+
+            # Cross-validation if available
+            "cv_mean": "cv_f1_mean",
+            "cv_std": "cv_f1_std",
+
+            # Multi-output possible naming
+            "mean_train_f1": "train_mean_f1",
+            "mean_test_f1": "test_mean_f1",
+        },
+    )
+
     if "model_task" not in df.columns:
         df.insert(0, "model_task", model_task)
+    else:
+        df["model_task"] = model_task
 
     standard_columns = [
         "model_task",
@@ -796,11 +840,12 @@ def prepare_model_comparison_dataframe(
 
 def load_model_comparison(connection) -> None:
     """
-    Load health risk and multi-output model comparison results.
+    Load health risk, tuned health risk, and multi-output model comparison results.
     """
 
     comparison_frames = []
 
+    # Main health risk classification results
     health_df = read_csv_if_exists(HEALTH_RISK_MODEL_COMPARISON_PATH)
 
     if health_df is not None:
@@ -810,6 +855,17 @@ def load_model_comparison(connection) -> None:
         )
         comparison_frames.append(health_df)
 
+    # Tuned health risk classification results
+    tuned_df = read_csv_if_exists(TUNED_MODEL_COMPARISON_PATH)
+
+    if tuned_df is not None:
+        tuned_df = prepare_model_comparison_dataframe(
+            df=tuned_df,
+            model_task="Tuned Health Risk Classification",
+        )
+        comparison_frames.append(tuned_df)
+
+    # Multi-output symptom prediction results
     multi_df = read_csv_if_exists(MULTI_OUTPUT_MODEL_COMPARISON_PATH)
 
     if multi_df is not None:
